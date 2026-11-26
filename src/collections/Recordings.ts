@@ -12,6 +12,7 @@ export const Recordings: CollectionConfig = {
   },
   hooks: { beforeValidate: [setOwner] },
   upload: {
+    staticDir: 'recordings',
     mimeTypes: ['audio/*'],
     modifyResponseHeaders: ({ headers }) => {
       headers.set('Cache-Control', 'private, no-store')
@@ -31,10 +32,11 @@ export const Recordings: CollectionConfig = {
     { name: 'course', type: 'relationship', relationTo: 'courses' },
     { name: 'note', type: 'relationship', relationTo: 'notes' },
     { name: 'transcript', type: 'textarea' },
+    { name: 'segments', type: 'json' },
     {
       name: 'transcriptionStatus',
       type: 'select',
-      defaultValue: 'queued',
+      defaultValue: 'ready',
       options: ['queued', 'processing', 'ready', 'needs-review', 'failed'],
     },
     { name: 'durationSeconds', type: 'number', min: 0 },

@@ -566,6 +566,15 @@ export interface Recording {
   course?: (number | null) | Course;
   note?: (number | null) | Note;
   transcript?: string | null;
+  segments?:
+    | {
+        [k: string]: unknown;
+      }
+    | unknown[]
+    | string
+    | number
+    | boolean
+    | null;
   transcriptionStatus?: ('queued' | 'processing' | 'ready' | 'needs-review' | 'failed') | null;
   durationSeconds?: number | null;
   createdBy?:
@@ -1040,6 +1049,7 @@ export interface RecordingsSelect<T extends boolean = true> {
   course?: T;
   note?: T;
   transcript?: T;
+  segments?: T;
   transcriptionStatus?: T;
   durationSeconds?: T;
   createdBy?: T;

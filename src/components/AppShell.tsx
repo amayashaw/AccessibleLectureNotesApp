@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import Link from 'next/link'
+import { transcribeAudioBuffer, formatTimestamp, type TranscriptSegment } from '../lib/local-transcriber'
 
 type Section = 'Home' | 'Record' | 'Transcripts' | 'Notes' | 'Library' | 'Community' | 'Account'
 type IconName = 'home' | 'mic' | 'note' | 'book' | 'users' | 'search' | 'plus' | 'upload' | 'grid' | 'list' | 'play' | 'folder' | 'chevron'
@@ -38,6 +39,8 @@ type SavedLecture = {
   transcript: string
   source: TranscriptSource
   savedAt: string
+  audioURL?: string
+  segments?: TranscriptSegment[]
 }
 
 type WorkspaceID = string
@@ -116,6 +119,8 @@ export default function AppShell({
   const [checksum, setChecksum] = useState<string>()
   const [integrityMessage, setIntegrityMessage] = useState<string>()
   const [transcript, setTranscript] = useState('')
+  const [transcriptSegments, setTranscriptSegments] = useState<TranscriptSegment[]>([])
+  const transcriptAudioRef = useRef<HTMLAudioElement | null>(null)
   const [transcriptSource, setTranscriptSource] = useState<TranscriptSource>('demo')
   const [processing, setProcessing] = useState(false)
   const [processingProgress, setProcessingProgress] = useState(0)
@@ -345,32 +350,20 @@ export default function AppShell({
     setProcessingMessage('Preparing audio for private, on-device transcription…')
     try {
       const audio = await decodeAudio(audioFile)
-      const worker = new Worker(new URL('../workers/transcription.worker.ts', import.meta.url), { type: 'module' })
-      workerRef.current?.terminate()
-      workerRef.current = worker
-      worker.onmessage = (event: MessageEvent<{ type: string; text?: string; message?: string; progress?: number }>) => {
-        if (typeof event.data.progress === 'number') setProcessingProgress(event.data.progress)
-        if (event.data.message) setProcessingMessage(event.data.message)
-        if (event.data.type === 'complete' && event.data.text) {
-          setTranscript(event.data.text)
-          setTranscriptSource('local-model')
-          setTranscriptDirty(true)
-          setProcessing(false)
-          setProcessingMessage('Local Whisper transcription complete. The recording was processed in this browser.')
-          worker.terminate()
-        }
-        if (event.data.type === 'error') {
-          worker.terminate()
-          loadDemoTranscript('Local transcription could not run in this browser.')
-        }
-      }
-      worker.onerror = () => {
-        worker.terminate()
-        loadDemoTranscript('The local transcription worker could not start.')
-      }
-      worker.postMessage({ audio }, [audio.buffer])
-    } catch {
-      loadDemoTranscript('This audio format could not be decoded locally.')
+      const result = await transcribeAudioBuffer(audio, (progress, message) => {
+        setProcessingProgress(progress)
+        setProcessingMessage(message)
+      })
+      setTranscript(result.formattedText)
+      setTranscriptSegments(result.segments)
+      setTranscriptSource('local-model')
+      setTranscriptDirty(true)
+      setProcessing(false)
+      setProcessingMessage('Local Whisper transcription complete with timestamps.')
+    } catch (err) {
+      console.error('Transcription error:', err)
+      setProcessing(false)
+      loadDemoTranscript('Local transcription encountered an error—loaded demonstration transcript instead.')
     }
   }
 
@@ -380,18 +373,65 @@ export default function AppShell({
     try { window.localStorage.setItem('scribespace-lectures', JSON.stringify(limited)) } catch { /* Memory state remains usable. */ }
   }
 
-  function saveLecture() {
+  async function saveLecture() {
     if (!transcript.trim()) return
-    const id = currentLectureId ?? crypto.randomUUID()
+    let id = currentLectureId ?? crypto.randomUUID()
+    let persistedAudioURL = audioURL || savedLectures.find((item) => item.id === currentLectureId)?.audioURL
+    const persistedSegments =
+      transcriptSegments.length > 0
+        ? transcriptSegments
+        : savedLectures.find((item) => item.id === currentLectureId)?.segments
+
+    try {
+      if (audioFile) {
+        const formData = new FormData()
+        formData.append('file', audioFile, audioFile.name)
+        formData.append(
+          '_payload',
+          JSON.stringify({
+            title: lectureTitle.trim() || audioFile.name || 'Untitled lecture',
+            transcript,
+            segments: persistedSegments || [],
+            transcriptionStatus: 'ready',
+          }),
+        )
+        const res = await fetch('/api/recordings', {
+          method: 'POST',
+          credentials: 'include',
+          body: formData,
+        })
+        if (res.ok) {
+          const data = await res.json()
+          if (data?.doc?.id) id = String(data.doc.id)
+          if (data?.doc?.url) persistedAudioURL = data.doc.url
+        }
+      } else if (currentLectureId && !String(currentLectureId).includes('-')) {
+        await fetch(`/api/recordings/${currentLectureId}`, {
+          method: 'PATCH',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: lectureTitle.trim() || 'Untitled lecture',
+            transcript,
+            segments: persistedSegments || [],
+          }),
+        })
+      }
+    } catch (err) {
+      console.error('Failed to sync recording to database:', err)
+    }
+
     const lecture: SavedLecture = {
       id,
       title: lectureTitle.trim() || 'Untitled lecture',
       transcript,
       source: transcriptSource,
       savedAt: new Date().toISOString(),
+      audioURL: persistedAudioURL,
+      segments: persistedSegments,
     }
     const next = currentLectureId
-      ? savedLectures.map((item) => item.id === currentLectureId ? lecture : item)
+      ? savedLectures.map((item) => (item.id === currentLectureId ? lecture : item))
       : [lecture, ...savedLectures]
     persistLectures(next)
     setCurrentLectureId(id)
@@ -403,6 +443,8 @@ export default function AppShell({
     setCurrentLectureId(lecture.id)
     setLectureTitle(lecture.title)
     setTranscript(lecture.transcript)
+    setTranscriptSegments(lecture.segments || [])
+    if (lecture.audioURL) setAudioURL(lecture.audioURL)
     setTranscriptSource(lecture.source)
     setTranscriptDirty(false)
   }

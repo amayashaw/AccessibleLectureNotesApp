@@ -21,3 +21,10 @@ logs/
 # beside it.
 /.plugins/
 /.opencode-skills/
+
+# Local Payload database, secrets, and user audio uploads
+.env.local
+payload.db
+payload.db-*
+recordings/
+media/
