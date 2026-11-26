@@ -62,18 +62,18 @@ export type SupportedTimezones =
   | 'Pacific/Fiji';
 /**
  * This interface was referenced by `Config`'s JSON-Schema
- * via the `definition` "LexicalNodes_440B1080".
+ * via the `definition` "LexicalNodes_A5303F9E".
  */
-export type LexicalNodes_440B1080 =
+export type LexicalNodes_A5303F9E =
   | SerializedTextNode
   | SerializedTabNode
   | SerializedLineBreakNode
-  | SerializedParagraphNode<LexicalNodes_440B1080>
+  | SerializedParagraphNode<LexicalNodes_A5303F9E>
   | SerializedHorizontalRuleNode
   | SerializedUploadNode<'media'>
   | SerializedUploadNode<'recordings'>
   | SerializedUploadNode<'course-files'>
-  | SerializedQuoteNode<LexicalNodes_440B1080>
+  | SerializedQuoteNode<LexicalNodes_A5303F9E>
   | SerializedRelationshipNode<
       | 'admins'
       | 'users'
@@ -89,11 +89,11 @@ export type LexicalNodes_440B1080 =
       | 'payload-preferences'
       | 'payload-migrations'
     >
-  | SerializedAutoLinkNode<LexicalNodes_440B1080, LexicalLinkFields>
-  | SerializedLinkNode<LexicalNodes_440B1080, LexicalLinkFields>
-  | SerializedListNode<LexicalNodes_440B1080>
-  | SerializedListItemNode<LexicalNodes_440B1080>
-  | SerializedHeadingNode<LexicalNodes_440B1080>;
+  | SerializedAutoLinkNode<LexicalNodes_A5303F9E, LexicalLinkFields>
+  | SerializedLinkNode<LexicalNodes_A5303F9E, LexicalLinkFields>
+  | SerializedListNode<LexicalNodes_A5303F9E>
+  | SerializedListItemNode<LexicalNodes_A5303F9E>
+  | SerializedHeadingNode<LexicalNodes_A5303F9E>;
 /**
  * This interface was referenced by `Config`'s JSON-Schema
  * via the `definition` "LexicalNodes_3DE324E4".
@@ -153,7 +153,7 @@ export interface Config {
     'payload-llm-instructions': PayloadLlmInstructionsSelect<false> | PayloadLlmInstructionsSelect<true>;
   };
   db: {
-    defaultIDType: string;
+    defaultIDType: number;
   };
   fallbackLocale: ('false' | 'none' | 'null') | false | null | 'en' | 'en'[];
   globals: {};
@@ -225,32 +225,43 @@ export interface UserAuthOperations {
  * via the `definition` "admins".
  */
 export interface Admin {
-  id: string;
-  figmaHandle?: string | null;
-  figmaImageUrl?: string | null;
-  userGroups?: string[] | null;
-  makePermission?: ('view' | 'edit') | null;
-  email?: string | null;
+  id: number;
   createdBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedAt: string;
   createdAt: string;
+  email: string;
+  resetPasswordToken?: string | null;
+  resetPasswordExpiration?: string | null;
+  salt?: string | null;
+  hash?: string | null;
+  resetPasswordRequestedAt?: string | null;
+  loginAttempts?: number | null;
+  lockUntil?: string | null;
+  sessions?:
+    | {
+        id: string;
+        createdAt?: string | null;
+        expiresAt: string;
+      }[]
+    | null;
+  password?: string | null;
   collection: 'admins';
 }
 /**
@@ -258,7 +269,7 @@ export interface Admin {
  * via the `definition` "users".
  */
 export interface User {
-  id: string;
+  id: number;
   name: string;
   organization?: string | null;
   accessibilityPreferences?: {
@@ -268,20 +279,20 @@ export interface User {
   createdBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedAt: string;
   createdAt: string;
@@ -309,29 +320,27 @@ export interface User {
  * via the `definition` "media".
  */
 export interface Media {
-  id: string;
+  id: number;
   alt: string;
-  _h_folders?: (string | null) | Folder;
-  _h_tags?: (string | Tag)[] | null;
-  prefix?: string | null;
-  _objectKey?: string | null;
+  _h_folders?: (number | null) | Folder;
+  _h_tags?: (number | Tag)[] | null;
   createdBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedAt: string;
   createdAt: string;
@@ -360,26 +369,26 @@ export interface Media {
  * via the `definition` "folders".
  */
 export interface Folder {
-  id: string;
-  _h_folders?: (string | null) | Folder;
+  id: number;
+  _h_folders?: (number | null) | Folder;
   name: string;
   createdBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedAt: string;
   createdAt: string;
@@ -391,26 +400,26 @@ export interface Folder {
  * via the `definition` "tags".
  */
 export interface Tag {
-  id: string;
-  _h_tags?: (string | null) | Tag;
+  id: number;
+  _h_tags?: (number | null) | Tag;
   name: string;
   createdBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedAt: string;
   createdAt: string;
@@ -422,7 +431,7 @@ export interface Tag {
  * via the `definition` "courses".
  */
 export interface Course {
-  id: string;
+  id: number;
   title: string;
   code: string;
   organization: string;
@@ -430,20 +439,20 @@ export interface Course {
   createdBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedAt: string;
   createdAt: string;
@@ -453,26 +462,26 @@ export interface Course {
  * via the `definition` "notebook-folders".
  */
 export interface NotebookFolder {
-  id: string;
+  id: number;
   name: string;
-  owner: string | User;
+  owner: number | User;
   createdBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedAt: string;
   createdAt: string;
@@ -482,31 +491,31 @@ export interface NotebookFolder {
  * via the `definition` "notebooks".
  */
 export interface Notebook {
-  id: string;
+  id: number;
   title: string;
-  owner: string | User;
-  course?: (string | null) | Course;
-  folder?: (string | null) | NotebookFolder;
-  parentNotebook?: (string | null) | Notebook;
+  owner: number | User;
+  course?: (number | null) | Course;
+  folder?: (number | null) | NotebookFolder;
+  parentNotebook?: (number | null) | Notebook;
   layout?: ('cards' | 'outline' | 'cornell' | 'canvas') | null;
   color?: ('violet' | 'blue' | 'mint' | 'amber' | 'rose') | null;
   createdBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedAt: string;
   createdAt: string;
@@ -516,32 +525,32 @@ export interface Notebook {
  * via the `definition` "notes".
  */
 export interface Note {
-  id: string;
+  id: number;
   title: string;
-  owner: string | User;
-  notebook: string | Notebook;
-  course?: (string | null) | Course;
-  content?: LexicalRichText<LexicalNodes_440B1080> | null;
+  owner: number | User;
+  notebook: number | Notebook;
+  course?: (number | null) | Course;
+  content?: LexicalRichText<LexicalNodes_A5303F9E> | null;
   plainText?: string | null;
   source?: ('manual' | 'transcript') | null;
   visibility: 'private' | 'community';
   createdBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedAt: string;
   createdAt: string;
@@ -551,33 +560,31 @@ export interface Note {
  * via the `definition` "recordings".
  */
 export interface Recording {
-  id: string;
+  id: number;
   title: string;
-  owner: string | User;
-  course?: (string | null) | Course;
-  note?: (string | null) | Note;
+  owner: number | User;
+  course?: (number | null) | Course;
+  note?: (number | null) | Note;
   transcript?: string | null;
   transcriptionStatus?: ('queued' | 'processing' | 'ready' | 'needs-review' | 'failed') | null;
   durationSeconds?: number | null;
-  prefix?: string | null;
-  _objectKey?: string | null;
   createdBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedAt: string;
   createdAt: string;
@@ -606,30 +613,28 @@ export interface Recording {
  * via the `definition` "course-files".
  */
 export interface CourseFile {
-  id: string;
+  id: number;
   title: string;
-  owner: string | User;
-  course?: (string | null) | Course;
+  owner: number | User;
+  course?: (number | null) | Course;
   visibility: 'private' | 'community';
-  prefix?: string | null;
-  _objectKey?: string | null;
   createdBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedAt: string;
   createdAt: string;
@@ -658,31 +663,31 @@ export interface CourseFile {
  * via the `definition` "shared-resources".
  */
 export interface SharedResource {
-  id: string;
+  id: number;
   title: string;
-  owner: string | User;
-  course: string | Course;
-  note?: (string | null) | Note;
+  owner: number | User;
+  course: number | Course;
+  note?: (number | null) | Note;
   videoURL?: string | null;
   description?: string | null;
   visibility: 'private' | 'community';
   createdBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedAt: string;
   createdAt: string;
@@ -692,7 +697,7 @@ export interface SharedResource {
  * via the `definition` "payload-kv".
  */
 export interface PayloadKv {
-  id: string;
+  id: number;
   key: string;
   data:
     | {
@@ -709,65 +714,65 @@ export interface PayloadKv {
  * via the `definition` "payload-locked-documents".
  */
 export interface PayloadLockedDocument {
-  id: string;
+  id: number;
   document?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null)
     | ({
         relationTo: 'media';
-        value: string | Media;
+        value: number | Media;
       } | null)
     | ({
         relationTo: 'folders';
-        value: string | Folder;
+        value: number | Folder;
       } | null)
     | ({
         relationTo: 'tags';
-        value: string | Tag;
+        value: number | Tag;
       } | null)
     | ({
         relationTo: 'courses';
-        value: string | Course;
+        value: number | Course;
       } | null)
     | ({
         relationTo: 'notebook-folders';
-        value: string | NotebookFolder;
+        value: number | NotebookFolder;
       } | null)
     | ({
         relationTo: 'notebooks';
-        value: string | Notebook;
+        value: number | Notebook;
       } | null)
     | ({
         relationTo: 'notes';
-        value: string | Note;
+        value: number | Note;
       } | null)
     | ({
         relationTo: 'recordings';
-        value: string | Recording;
+        value: number | Recording;
       } | null)
     | ({
         relationTo: 'course-files';
-        value: string | CourseFile;
+        value: number | CourseFile;
       } | null)
     | ({
         relationTo: 'shared-resources';
-        value: string | SharedResource;
+        value: number | SharedResource;
       } | null);
   globalSlug?: string | null;
   user:
     | {
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       }
     | {
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       };
   updatedAt: string;
   createdAt: string;
@@ -777,15 +782,15 @@ export interface PayloadLockedDocument {
  * via the `definition` "payload-preferences".
  */
 export interface PayloadPreference {
-  id: string;
+  id: number;
   user:
     | {
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       }
     | {
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       };
   key?: string | null;
   value?:
@@ -805,7 +810,7 @@ export interface PayloadPreference {
  * via the `definition` "payload-migrations".
  */
 export interface PayloadMigration {
-  id: string;
+  id: number;
   name?: string | null;
   batch?: number | null;
   updatedAt: string;
@@ -825,20 +830,20 @@ export interface PayloadLlmInstruction {
   createdBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedBy?:
     | ({
         relationTo: 'admins';
-        value: string | Admin;
+        value: number | Admin;
       } | null)
     | ({
         relationTo: 'users';
-        value: string | User;
+        value: number | User;
       } | null);
   updatedAt: string;
   createdAt: string;
@@ -848,15 +853,25 @@ export interface PayloadLlmInstruction {
  * via the `definition` "admins_select".
  */
 export interface AdminsSelect<T extends boolean = true> {
-  figmaHandle?: T;
-  figmaImageUrl?: T;
-  userGroups?: T;
-  makePermission?: T;
-  email?: T;
   createdBy?: T;
   updatedBy?: T;
   updatedAt?: T;
   createdAt?: T;
+  email?: T;
+  resetPasswordToken?: T;
+  resetPasswordExpiration?: T;
+  salt?: T;
+  hash?: T;
+  resetPasswordRequestedAt?: T;
+  loginAttempts?: T;
+  lockUntil?: T;
+  sessions?:
+    | T
+    | {
+        id?: T;
+        createdAt?: T;
+        expiresAt?: T;
+      };
 }
 /**
  * This interface was referenced by `Config`'s JSON-Schema
@@ -900,8 +915,6 @@ export interface MediaSelect<T extends boolean = true> {
   alt?: T;
   _h_folders?: T;
   _h_tags?: T;
-  prefix?: T;
-  _objectKey?: T;
   createdBy?: T;
   updatedBy?: T;
   updatedAt?: T;
@@ -1029,8 +1042,6 @@ export interface RecordingsSelect<T extends boolean = true> {
   transcript?: T;
   transcriptionStatus?: T;
   durationSeconds?: T;
-  prefix?: T;
-  _objectKey?: T;
   createdBy?: T;
   updatedBy?: T;
   updatedAt?: T;
@@ -1066,8 +1077,6 @@ export interface CourseFilesSelect<T extends boolean = true> {
   owner?: T;
   course?: T;
   visibility?: T;
-  prefix?: T;
-  _objectKey?: T;
   createdBy?: T;
   updatedBy?: T;
   updatedAt?: T;
