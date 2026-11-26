@@ -20,20 +20,18 @@ export async function transcribeAudioBuffer(
 
   if (!transcriberPromise) {
     transcriberPromise = (async () => {
-      const transformers: any = await import('@xenova/transformers')
-      const env = transformers.env ?? transformers.default?.env
-      const pipeline = transformers.pipeline ?? transformers.default?.pipeline
+      // Bypass Next.js/Turbopack bundling which breaks @xenova/transformers Object.keys
+      const dynamicImport = new Function('url', 'return import(url)')
+      const { env, pipeline } = await dynamicImport(
+        'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.4.0',
+      )
 
-      if (env) {
-        env.allowLocalModels = false
-        env.useBrowserCache = true
-        if (env.backends?.onnx?.wasm) {
-          env.backends.onnx.wasm.proxy = false
-        }
-      }
+      env.allowLocalModels = false
+      env.useBrowserCache = true
 
-      return pipeline('automatic-speech-recognition', 'Xenova/whisper-tiny.en', {
-        quantized: true,
+      return pipeline('automatic-speech-recognition', 'onnx-community/whisper-tiny.en', {
+        dtype: 'q8',
+        device: 'wasm',
         progress_callback: (info: { progress?: number; status?: string }) => {
           if (typeof info?.progress === 'number') {
             const pct = Math.max(8, Math.min(60, Math.round(info.progress * 0.6)))
@@ -71,6 +69,6 @@ export async function transcribeAudioBuffer(
       ? segments.map((seg) => `[${formatTimestamp(seg.start)}] ${seg.text}`).join('\n\n')
       : String(output?.text || '').trim()
 
-  onProgress?.(100, 'Transcription complete.')
+  onProgress?.(100, 'Transcription complete!')
   return { formattedText, segments }
 }

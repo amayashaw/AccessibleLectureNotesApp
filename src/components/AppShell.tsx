@@ -39,6 +39,7 @@ type SavedLecture = {
   transcript: string
   source: TranscriptSource
   savedAt: string
+  lectureDate?: string
   audioURL?: string
   segments?: TranscriptSegment[]
 }
@@ -120,6 +121,8 @@ export default function AppShell({
   const [integrityMessage, setIntegrityMessage] = useState<string>()
   const [transcript, setTranscript] = useState('')
   const [transcriptSegments, setTranscriptSegments] = useState<TranscriptSegment[]>([])
+  const [lectureDate, setLectureDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const [saveSuccessBanner, setSaveSuccessBanner] = useState<string | null>(null)
   const transcriptAudioRef = useRef<HTMLAudioElement | null>(null)
   const [transcriptSource, setTranscriptSource] = useState<TranscriptSource>('demo')
   const [processing, setProcessing] = useState(false)
@@ -250,7 +253,8 @@ export default function AppShell({
         if (audioURL) URL.revokeObjectURL(audioURL)
         setAudioFile(blob)
         setAudioURL(url)
-        setLectureTitle(`Lecture recording ${new Date().toLocaleDateString()}`)
+        setLectureTitle(firstAudio.name.replace(/\.[^/.]+$/, '') || 'Lecture recording')
+      setLectureDate(new Date().toISOString().slice(0, 10))
         setRecordingName(`Lecture recording · ${(blob.size / 1024).toFixed(0)} KB`)
         const browserTranscript = recognizedTextRef.current.trim()
         if (browserTranscript) {
@@ -284,6 +288,8 @@ export default function AppShell({
   }
 
   async function importDeviceFiles(files: FileList | null) {
+    setCurrentLectureId(null)
+    setTranscriptSegments([])
     if (!files?.length) return
     const selected = [...files]
     const audio = selected.find((file) => file.type.startsWith('audio/') || /\.(wav|mp3|m4a|ogg|webm)$/i.test(file.name))
@@ -354,12 +360,34 @@ export default function AppShell({
         setProcessingProgress(progress)
         setProcessingMessage(message)
       })
+      const cleanTitle = (lectureTitle.trim() || audioFile.name.replace(/\.[^/.]+$/, '') || 'Untitled lecture')
+        .replace(/\s+\d{1,2}\/\d{1,2}\/\d{4}$/, '')
+      const todayISO = new Date().toISOString().slice(0, 10)
+      setLectureTitle(cleanTitle)
+      setLectureDate(todayISO)
       setTranscript(result.formattedText)
       setTranscriptSegments(result.segments)
       setTranscriptSource('local-model')
-      setTranscriptDirty(true)
+      setTranscriptDirty(false)
       setProcessing(false)
-      setProcessingMessage('Local Whisper transcription complete with timestamps.')
+      setProcessingMessage('You did it! Transcription complete — opened in your Transcripts workspace.')
+      setSaveSuccessBanner('✓ Transcribed & saved to your workspace!')
+      setTimeout(() => setSaveSuccessBanner(null), 5000)
+
+      const newId = crypto.randomUUID()
+      const newLecture: SavedLecture = {
+        id: newId,
+        title: cleanTitle,
+        transcript: result.formattedText,
+        source: 'local-model',
+        savedAt: new Date().toISOString(),
+        lectureDate: todayISO,
+        audioURL: audioURL || undefined,
+        segments: result.segments,
+      }
+      persistLectures([newLecture, ...savedLectures])
+      setCurrentLectureId(newId)
+      setSection('Transcripts')
     } catch (err) {
       console.error('Transcription error:', err)
       setProcessing(false)
@@ -427,6 +455,7 @@ export default function AppShell({
       transcript,
       source: transcriptSource,
       savedAt: new Date().toISOString(),
+      lectureDate,
       audioURL: persistedAudioURL,
       segments: persistedSegments,
     }
@@ -436,12 +465,15 @@ export default function AppShell({
     persistLectures(next)
     setCurrentLectureId(id)
     setTranscriptDirty(false)
+    setSaveSuccessBanner(`✓ Saved "${lecture.title}" at ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`)
+    setTimeout(() => setSaveSuccessBanner(null), 4500)
     setSection('Transcripts')
   }
 
   function loadLecture(lecture: SavedLecture) {
     setCurrentLectureId(lecture.id)
-    setLectureTitle(lecture.title)
+    setLectureTitle(lecture.title.replace(/\s+\d{1,2}\/\d{1,2}\/\d{4}$/, ''))
+    setLectureDate(lecture.lectureDate || lecture.savedAt?.slice(0, 10) || new Date().toISOString().slice(0, 10))
     setTranscript(lecture.transcript)
     setTranscriptSegments(lecture.segments || [])
     if (lecture.audioURL) setAudioURL(lecture.audioURL)
@@ -456,6 +488,7 @@ export default function AppShell({
       transcript: '',
       source: 'manual',
       savedAt: new Date().toISOString(),
+      lectureDate: new Date().toISOString().slice(0, 10),
     }
     persistLectures([lecture, ...savedLectures])
     loadLecture(lecture)
@@ -720,20 +753,69 @@ export default function AppShell({
 
         {section === 'Home' && <div className="page-content">
           <section className="welcome">
-            <div><p className="eyebrow">Tuesday, October 15</p><h1>Good morning, {firstName}.</h1><p>Ready to pick up where you left off?</p></div>
+            <div>
+              <p className="eyebrow">{new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}</p>
+              <h1>Good morning, {firstName}.</h1>
+              <p>{savedLectures.length > 0 || workspaceNotes.length > 0 ? 'Ready to pick up where you left off?' : 'Your study space is ready whenever class begins.'}</p>
+            </div>
             <button className="record-button" onClick={() => setSection('Record')}><span><Icon name="mic" size={22} /></span><div><strong>Start recording</strong><small>Capture your next lecture</small></div></button>
           </section>
 
-          <section className="continue-card">
-            <div className="continue-main">
-              <div className="class-pill">PSY 241</div>
-              <p className="eyebrow">Continue working</p>
-              <h2>Memory & Cognition — Lecture 8</h2>
-              <p>Your transcript is ready to review. We marked 4 terms that may need a second listen.</p>
-              <div className="continue-actions"><button onClick={() => setSection('Transcripts')}><Icon name="play" />Review transcript</button><span>42 min recording</span><span>86% reviewed</span></div>
-            </div>
-            <div className="wave-panel"><div className="wave">{[18,28,12,38,22,46,30,55,25,40,18,48,29,34,20,42,15,32,24,38,18,28,13,24].map((h,i)=><i key={i} style={{height:h}} />)}</div><span>38:12</span></div>
-          </section>
+          {savedLectures.length > 0 ? (
+            <section className="continue-card">
+              <div className="continue-main">
+                <div className="class-pill">Latest transcript</div>
+                <p className="eyebrow">Continue working</p>
+                <h2>{savedLectures[0].title}</h2>
+                <p>
+                  {savedLectures[0].transcript
+                    ? `${savedLectures[0].transcript.replace(/\[\d{2}:\d{2}\]\s*/g, '').slice(0, 135).trim()}...`
+                    : 'Your transcript is ready to review.'}
+                </p>
+                <div className="continue-actions">
+                  <button onClick={() => { loadLecture(savedLectures[0]); setSection('Transcripts') }}>
+                    <Icon name="play" />Review transcript
+                  </button>
+                  <span>{savedLectures.length} {savedLectures.length === 1 ? 'transcript' : 'transcripts'} saved</span>
+                </div>
+              </div>
+              <div className="wave-panel"><div className="wave">{[18,28,12,38,22,46,30,55,25,40,18,48,29,34,20,42,15,32,24,38,18,28,13,24].map((h,i)=><i key={i} style={{height:h}} />)}</div><span>{savedLectures[0].lectureDate || 'Ready'}</span></div>
+            </section>
+          ) : workspaceNotes.length > 0 ? (
+            <section className="continue-card">
+              <div className="continue-main">
+                <div className="class-pill">Recent notes</div>
+                <p className="eyebrow">Continue working</p>
+                <h2>{workspaceNotes[0].title || 'Untitled note'}</h2>
+                <p>Pick up where you left off in your class notebook.</p>
+                <div className="continue-actions">
+                  <button onClick={() => { setSelectedNote(workspaceNotes[0].id); setSection('Notes') }}>
+                    <Icon name="play" />Review last notes
+                  </button>
+                  <span>{workspaceNotes.length} {workspaceNotes.length === 1 ? 'note' : 'notes'} saved</span>
+                </div>
+              </div>
+              <div className="wave-panel"><div className="wave">{[18,28,12,38,22,46,30,55,25,40,18,48,29,34,20,42,15,32,24,38,18,28,13,24].map((h,i)=><i key={i} style={{height:h}} />)}</div><span>Notes</span></div>
+            </section>
+          ) : (
+            <section className="continue-card">
+              <div className="continue-main">
+                <div className="class-pill">Getting started</div>
+                <p className="eyebrow">Nothing here yet</p>
+                <h2>Go start taking notes or record a lecture</h2>
+                <p>Import a phone recording to generate a timestamped transcript, or open a notebook to start writing.</p>
+                <div className="continue-actions">
+                  <button onClick={() => setSection('Record')}>
+                    <Icon name="mic" />Record or import audio
+                  </button>
+                  <button className="secondary-button" onClick={() => setSection('Notes')} style={{ marginLeft: '8px' }}>
+                    Start taking notes
+                  </button>
+                </div>
+              </div>
+              <div className="wave-panel"><div className="wave">{[14,20,16,24,18,22,16,26,18,20,14,22,18,20,16,24,14,18,16,22,14,18,12,16].map((h,i)=><i key={i} style={{height:h}} />)}</div><span>00:00</span></div>
+            </section>
+          )}
 
           <section className="section-heading"><div><p className="eyebrow">Your workspace</p><h2>Recent notebooks</h2></div><div className="layout-toggle"><button aria-label="Grid layout" className={layout === 'grid' ? 'selected' : ''} onClick={() => setLayout('grid')}><Icon name="grid" /></button><button aria-label="List layout" className={layout === 'list' ? 'selected' : ''} onClick={() => setLayout('list')}><Icon name="list" /></button></div></section>
           <div className={layout === 'grid' ? 'notebook-grid' : 'notebook-list'}>
@@ -823,9 +905,11 @@ export default function AppShell({
                     <span className={`source-badge source-${transcriptSource}`}>
                       {transcriptSource === 'local-model' ? 'Local model transcript' : transcriptSource === 'browser' ? 'Browser transcript' : transcriptSource === 'manual' ? 'Manual transcript' : 'Demonstration transcript'}
                     </span>
-                    <h2>Review before saving</h2>
+                    <h2>{transcriptSource === 'local-model' ? 'You did it! Your transcript is ready' : 'Review before saving'}</h2>
                   </div>
-                  <button className="primary-button compact-button" onClick={saveLecture}>Save to Notes</button>
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                    <button className="primary-button compact-button" onClick={saveLecture}>Save & View Transcript →</button>
+                  </div>
                 </div>
                 {transcriptSource === 'demo' && <p className="demo-warning">This is realistic sample content. It was not generated from the selected recording.</p>}
                 <label className="editor-label">Lecture title<input value={lectureTitle} onChange={(event) => { setLectureTitle(event.target.value); setTranscriptDirty(true) }} /></label>
@@ -856,19 +940,112 @@ export default function AppShell({
                 ))}
               </aside>
               <article className="note-editor">
-                <div className="editor-tools">
-                  <span>{transcriptDirty ? 'Unsaved changes' : currentLectureId ? 'Current transcript saved' : 'New transcript'}</span>
-                  <button className="new-transcript-inline icon-only-button" aria-label="New transcript" title="New transcript" onClick={createTranscript}><Icon name="plus" size={15} /></button>
-                  <details className="transcript-menu">
-                    <summary aria-label="Transcript actions">•••</summary>
-                    <div>
-                      <button disabled={!transcript.trim()} onClick={saveLecture}>Save</button>
-                      <button disabled={!transcript.trim()} onClick={duplicateTranscript}>Duplicate</button>
-                      <button disabled={!transcript.trim()} onClick={() => setShowNotebookPicker(true)}>Add to Notes</button>
-                      <button className="delete-action" disabled={!currentLectureId} onClick={deleteTranscript}>Delete</button>
-                    </div>
-                  </details>
+                <div className="editor-tools" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <span>{transcriptDirty ? 'Unsaved changes' : currentLectureId ? 'Current transcript saved' : 'New transcript'}</span>
+                    {saveSuccessBanner && (
+                      <span style={{
+                        background: '#e6f7ed',
+                        color: '#137333',
+                        border: '1px solid #a8dab5',
+                        borderRadius: '999px',
+                        padding: '3px 10px',
+                        fontSize: '12px',
+                        fontWeight: 600,
+                      }}>
+                        {saveSuccessBanner}
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <label
+                      title="Click to edit lecture date"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        padding: '4px 10px',
+                        borderRadius: '999px',
+                        background: 'rgba(108, 92, 231, 0.08)',
+                        color: '#4c3db5',
+                        fontSize: '12px',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <span>Date:</span>
+                      <input
+                        type="date"
+                        aria-label="Lecture date"
+                        value={lectureDate}
+                        onChange={(e) => {
+                          setLectureDate(e.target.value)
+                          setTranscriptDirty(true)
+                        }}
+                        style={{
+                          border: 'none',
+                          background: 'transparent',
+                          color: 'inherit',
+                          font: 'inherit',
+                          cursor: 'pointer',
+                        }}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="primary-button compact-button"
+                      disabled={!transcript.trim()}
+                      onClick={saveLecture}
+                      style={{ padding: '5px 12px', fontSize: '12px' }}
+                    >
+                      Save
+                    </button>
+                    <button className="new-transcript-inline icon-only-button" aria-label="New transcript" title="New transcript" onClick={createTranscript}><Icon name="plus" size={15} /></button>
+                    <details className="transcript-menu">
+                      <summary aria-label="Transcript actions">•••</summary>
+                      <div>
+                        <button disabled={!transcript.trim()} onClick={saveLecture}>Save</button>
+                        <button disabled={!transcript.trim()} onClick={duplicateTranscript}>Duplicate</button>
+                        <button disabled={!transcript.trim()} onClick={() => setShowNotebookPicker(true)}>Add to Notes</button>
+                        <button className="delete-action" disabled={!currentLectureId} onClick={deleteTranscript}>Delete</button>
+                      </div>
+                    </details>
+                  </div>
                 </div>
+                {audioURL && (
+                  <div style={{ margin: '12px 0', padding: '12px', borderRadius: '12px', background: 'rgba(108, 92, 231, 0.07)' }}>
+                    <div style={{ fontSize: '12px', fontWeight: 600, marginBottom: '6px', color: '#3b2f8c' }}>
+                      Lecture Audio — click any timestamp to jump
+                    </div>
+                    <audio ref={transcriptAudioRef} controls src={audioURL} style={{ width: '100%' }} />
+                    {transcriptSegments.length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' }}>
+                        {transcriptSegments.map((seg, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => {
+                              if (transcriptAudioRef.current) {
+                                transcriptAudioRef.current.currentTime = seg.start
+                                transcriptAudioRef.current.play()
+                              }
+                            }}
+                            style={{
+                              fontSize: '12px',
+                              padding: '3px 8px',
+                              borderRadius: '6px',
+                              border: '1px solid rgba(108, 92, 231, 0.35)',
+                              background: '#fff',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {formatTimestamp(seg.start)}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
                 {showNotebookPicker && (
                   <div className="add-to-notes-panel">
                     <div><strong>Add transcript to Notes</strong><span>Choose the notebook where this page belongs.</span></div>
