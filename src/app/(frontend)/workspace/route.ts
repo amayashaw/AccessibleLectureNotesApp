@@ -4,8 +4,9 @@ import { getPayloadClient } from '@/lib/payload'
 const text = (value: unknown, max: number) =>
   typeof value === 'string' ? value.trim().slice(0, max) : ''
 
-const validID = (value: unknown): value is string =>
-  typeof value === 'string' && value.length > 0
+const validID = (value: unknown): value is string | number =>
+  (typeof value === 'string' && value.trim().length > 0) ||
+  (typeof value === 'number' && Number.isFinite(value))
 
 export async function GET() {
   const user = await appAuth.currentUser()
@@ -47,7 +48,7 @@ export async function POST(request: Request) {
       const folder = validID(body.folder) ? body.folder : undefined
       const document = await payload.create({
         collection: 'notebooks',
-        data: { title, folder, color: 'violet', owner: user.id },
+        data: { title, folder: folder as never, color: 'violet', owner: user.id },
         depth: 0,
         draft: false,
         overrideAccess: false,
@@ -64,7 +65,7 @@ export async function POST(request: Request) {
         collection: 'notes',
         data: {
           title,
-          notebook: body.notebook,
+          notebook: body.notebook as never,
           plainText: content,
           source: body.source === 'transcript' ? 'transcript' : 'manual',
           visibility: 'private',
@@ -104,11 +105,80 @@ export async function PATCH(request: Request) {
       return Response.json({ success: true, document })
     }
 
+    if (body.action === 'renameFolder' && validID(body.id)) {
+      const name = text(body.name, 60)
+      if (name.length < 1) return Response.json({ success: false, error: 'Enter a folder name.' }, { status: 400 })
+      const document = await payload.update({
+        collection: 'notebook-folders',
+        id: body.id,
+        data: { name },
+        depth: 0,
+        overrideAccess: false,
+        user,
+      })
+      return Response.json({ success: true, document })
+    }
+
+    if (body.action === 'deleteFolder' && validID(body.id)) {
+      // Unlink any notebooks inside this folder first so SQLite deletes cleanly
+      const childNotebooks = await payload.find({
+        collection: 'notebooks',
+        where: { folder: { equals: body.id } },
+        limit: 100,
+        depth: 0,
+        overrideAccess: false,
+        user,
+      })
+      for (const nb of childNotebooks.docs) {
+        await payload.update({
+          collection: 'notebooks',
+          id: nb.id,
+          data: { folder: null },
+          depth: 0,
+          overrideAccess: false,
+          user,
+        })
+      }
+      const document = await payload.delete({
+        collection: 'notebook-folders',
+        id: body.id,
+        depth: 0,
+        overrideAccess: false,
+        user,
+      })
+      return Response.json({ success: true, document })
+    }
+
+    if (body.action === 'renameNotebook' && validID(body.id)) {
+      const title = text(body.title, 100)
+      if (title.length < 1) return Response.json({ success: false, error: 'Enter a notebook title.' }, { status: 400 })
+      const document = await payload.update({
+        collection: 'notebooks',
+        id: body.id,
+        data: { title },
+        depth: 0,
+        overrideAccess: false,
+        user,
+      })
+      return Response.json({ success: true, document })
+    }
+
+    if (body.action === 'deleteNotebook' && validID(body.id)) {
+      const document = await payload.delete({
+        collection: 'notebooks',
+        id: body.id,
+        depth: 0,
+        overrideAccess: false,
+        user,
+      })
+      return Response.json({ success: true, document })
+    }
+
     if (body.action === 'moveNotebook' && validID(body.id)) {
       const document = await payload.update({
         collection: 'notebooks',
         id: body.id,
-        data: { folder: validID(body.folder) ? body.folder : null },
+        data: { folder: validID(body.folder) ? (body.folder as never) : null },
         depth: 0,
         overrideAccess: false,
         user,

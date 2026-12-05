@@ -3,6 +3,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import Link from 'next/link'
 import { transcribeAudioBuffer, formatTimestamp, type TranscriptSegment } from '../lib/local-transcriber'
+import { AestheticNoteView } from './AestheticNoteView'
+import { GoogleDocsEditor } from './GoogleDocsEditor'
+import { generateAestheticNoteFromTranscript, sanitizeAestheticNote, type AestheticNote } from '../lib/note-generator'
 
 type Section = 'Home' | 'Record' | 'Transcripts' | 'Notes' | 'Library' | 'Community' | 'Account'
 type IconName = 'home' | 'mic' | 'note' | 'book' | 'users' | 'search' | 'plus' | 'upload' | 'grid' | 'list' | 'play' | 'folder' | 'chevron'
@@ -63,14 +66,14 @@ type LibraryDocument = {
   category: LibraryCategory
   location: string
   details: string
+  uploadedAt?: string
+  previewUrl?: string
+  mimeType?: string
+  linkedTranscriptId?: string
+  linkedNoteIds?: string[]
 }
 
-const INITIAL_LIBRARY_DOCUMENTS: LibraryDocument[] = [
-  { id: 'slides-memory', name: 'Week 8 — Memory systems.pdf', type: 'PDF', category: 'Slides', location: 'PSY 241', details: '4.2 MB' },
-  { id: 'recording-memory', name: 'Lecture 8 recording.webm', type: 'AUD', category: 'Recordings', location: 'PSY 241', details: '42 min' },
-  { id: 'rubric-research', name: 'Research methods rubric.pdf', type: 'PDF', category: 'Documents', location: 'RES 201', details: '860 KB' },
-  { id: 'study-guide', name: 'Midterm study guide.docx', type: 'DOC', category: 'Documents', location: 'Shared', details: '1.4 MB' },
-]
+const INITIAL_LIBRARY_DOCUMENTS: LibraryDocument[] = []
 
 type BrowserSpeechRecognition = {
   continuous: boolean
@@ -123,6 +126,44 @@ export default function AppShell({
   const [transcriptSegments, setTranscriptSegments] = useState<TranscriptSegment[]>([])
   const [lectureDate, setLectureDate] = useState(() => new Date().toISOString().slice(0, 10))
   const [saveSuccessBanner, setSaveSuccessBanner] = useState<string | null>(null)
+  const [transcriptionError, setTranscriptionError] = useState<string | null>(null)
+  const [studyMenuOpen, setStudyMenuOpen] = useState(true)
+  const [sidebarHidden, setSidebarHidden] = useState(false)
+  const [postTranscribeStep, setPostTranscribeStep] = useState<
+    null | 'review-prompt' | 'generate-prompt' | 'slide-upload' | 'note-preview'
+  >(null)
+  const [isEditingFromWorkflow, setIsEditingFromWorkflow] = useState(false)
+  const [workflowSlides, setWorkflowSlides] = useState<File[]>([])
+  const [noteGenOverlay, setNoteGenOverlay] = useState<{ active: boolean; progress: number; phrase: string }>({
+    active: false,
+    progress: 0,
+    phrase: 'Preparing study guide layout…',
+  })
+  const [generatedAestheticNote, setGeneratedAestheticNote] = useState<AestheticNote | null>(null)
+  const [savedAestheticNotes, setSavedAestheticNotes] = useState<AestheticNote[]>([])
+  const [saveTargetNotebookId, setSaveTargetNotebookId] = useState<string>('')
+  const [newInlineNotebookName, setNewInlineNotebookName] = useState<string>('')
+  const [showInlineNotebookForm, setShowInlineNotebookForm] = useState<boolean>(false)
+  const [activeViewedNoteId, setActiveViewedNoteId] = useState<string | null>(null)
+  const [editingAestheticNote, setEditingAestheticNote] = useState<AestheticNote | null>(null)
+  const [undoStack, setUndoStack] = useState<AestheticNote[]>([])
+  const [redoStack, setRedoStack] = useState<AestheticNote[]>([])
+  const [activeHighlightInfo, setActiveHighlightInfo] = useState<{ label: string; hex: string }>({ label: "None", hex: "transparent" })
+  const [showHighlightMenu, setShowHighlightMenu] = useState(false)
+  const [modalDialog, setModalDialog] = useState<{
+    title: string
+    description?: string
+    label?: string
+    placeholder?: string
+    initialValue?: string
+    confirmLabel: string
+    danger?: boolean
+    selectOptions?: { value: string; label: string }[]
+    onConfirm: (value: string) => void | Promise<void>
+  } | null>(null)
+  const [modalInputValue, setModalInputValue] = useState("")
+  const [libraryDeleteTarget, setLibraryDeleteTarget] = useState<LibraryDocument | null>(null)
+  const [referenceFiles, setReferenceFiles] = useState<Array<{ id: string; name: string; size: string; url: string; type: string }>>([])
   const transcriptAudioRef = useRef<HTMLAudioElement | null>(null)
   const [transcriptSource, setTranscriptSource] = useState<TranscriptSource>('demo')
   const [processing, setProcessing] = useState(false)
@@ -135,7 +176,16 @@ export default function AppShell({
   const [workspaceNotebooks, setWorkspaceNotebooks] = useState<WorkspaceNotebook[]>([])
   const [workspaceNotes, setWorkspaceNotes] = useState<WorkspaceNote[]>([])
   const [selectedFolder, setSelectedFolder] = useState<WorkspaceID | 'all'>('all')
+  const [noteTypeFilters, setNoteTypeFilters] = useState<Array<'folders' | 'notebooks' | 'guides'>>([])
+  const [selectedFolderIds, setSelectedFolderIds] = useState<string[]>([])
+  const [folderParents, setFolderParents] = useState<Record<string, string>>({})
+  const [itemStyles, setItemStyles] = useState<Record<string, { icon: string; color: string }>>({})
+  const [notebookPaperStyle, setNotebookPaperStyle] = useState<'blank' | 'ruled' | 'dotted' | 'grid' | 'cream'>('ruled')
+  const [notebookPageSize, setNotebookPageSize] = useState<'a4' | 'letter' | 'wide'>('wide')
+  const [iconPickerTarget, setIconPickerTarget] = useState<{ key: string; title: string } | null>(null)
   const [selectedNotebook, setSelectedNotebook] = useState<WorkspaceID>()
+  const [notebookPageIndex, setNotebookPageIndex] = useState(0)
+  const swipeStartXRef = useRef<number | null>(null)
   const [selectedNote, setSelectedNote] = useState<WorkspaceID>()
   const [noteTitle, setNoteTitle] = useState('')
   const [noteContent, setNoteContent] = useState('')
@@ -158,6 +208,22 @@ export default function AppShell({
   const recognizedTextRef = useRef('')
   const recordingActiveRef = useRef(false)
   const workerRef = useRef<Worker | null>(null)
+
+  useEffect(() => {
+    const closeOpenMenus = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null
+      if (!target) return
+      const clickedInsideMenu = target.closest("details.transcript-menu")
+      const clickedMenuButton = clickedInsideMenu && target.closest("button")
+      document.querySelectorAll("details.transcript-menu[open]").forEach((el) => {
+        if (el !== clickedInsideMenu || clickedMenuButton) {
+          el.removeAttribute("open")
+        }
+      })
+    }
+    document.addEventListener("click", closeOpenMenus, true)
+    return () => document.removeEventListener("click", closeOpenMenus, true)
+  }, [])
 
   useEffect(() => {
     if (!recording) return
@@ -292,7 +358,7 @@ export default function AppShell({
     setTranscriptSegments([])
     if (!files?.length) return
     const selected = [...files]
-    const audio = selected.find((file) => file.type.startsWith('audio/') || /\.(wav|mp3|m4a|ogg|webm)$/i.test(file.name))
+    const audio = selected.find((file) => (file.type.startsWith('audio/') || file.type.startsWith('video/') || /\.(mp3|m4a|wav|ogg|aac|mp4|mov|webm)$/i.test(file.name)) || /\.(wav|mp3|m4a|ogg|webm)$/i.test(file.name))
     const manifest = selected.find((file) => file.name.toLowerCase().endsWith('.json'))
     if (!audio) {
       setIntegrityMessage('Choose an audio recording from the device. WAV, MP3, M4A, OGG, and WebM are supported.')
@@ -350,6 +416,7 @@ export default function AppShell({
   }
 
   async function transcribeImportedAudio() {
+    setTranscriptionError(null)
     if (!audioFile) return
     setProcessing(true)
     setProcessingProgress(3)
@@ -387,11 +454,21 @@ export default function AppShell({
       }
       persistLectures([newLecture, ...savedLectures])
       setCurrentLectureId(newId)
-      setSection('Transcripts')
+      if (audioFile) {
+        registerFilesInLibrary([audioFile], {
+          forceCategory: 'Recordings',
+          linkedTranscriptId: newId,
+          customTitle: cleanTitle,
+        })
+      }
+      setWorkflowSlides([])
+      setIsEditingFromWorkflow(false)
+      setPostTranscribeStep('review-prompt')
     } catch (err) {
-      console.error('Transcription error:', err)
+      setTranscriptionError(err instanceof Error ? err.message : 'Unable to transcribe this recording. Make sure the file contains audible voice audio.')
       setProcessing(false)
-      loadDemoTranscript('Local transcription encountered an error—loaded demonstration transcript instead.')
+    
+      setTranscriptionError(err instanceof Error ? err.message : 'Unable to transcribe this recording. Make sure the file contains audible voice audio.')
     }
   }
 
@@ -446,7 +523,7 @@ export default function AppShell({
         })
       }
     } catch (err) {
-      console.error('Failed to sync recording to database:', err)
+      setTranscriptionError(err instanceof Error ? err.message : 'Unable to save this recording.')
     }
 
     const lecture: SavedLecture = {
@@ -468,6 +545,457 @@ export default function AppShell({
     setSaveSuccessBanner(`✓ Saved "${lecture.title}" at ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`)
     setTimeout(() => setSaveSuccessBanner(null), 4500)
     setSection('Transcripts')
+  }
+
+  useEffect(() => {
+    try {
+      let existingLib: LibraryDocument[] = [];
+      try {
+        const libRaw = window.localStorage.getItem("scribespace-library");
+        if (libRaw) {
+          const parsedLib = JSON.parse(libRaw);
+          if (Array.isArray(parsedLib)) existingLib = parsedLib;
+        }
+      } catch {}
+
+      let lecturesList: SavedLecture[] = [];
+      try {
+        const lecRaw = window.localStorage.getItem("scribespace.lectures.v1");
+        if (lecRaw) {
+          const parsedLec = JSON.parse(lecRaw);
+          if (Array.isArray(parsedLec)) lecturesList = parsedLec;
+        }
+      } catch {}
+
+      let notesList: AestheticNote[] = [];
+      try {
+        const stRaw = window.localStorage.getItem("scribespace.itemStyles.v1")
+        if (stRaw) {
+          const parsedSt = JSON.parse(stRaw)
+          if (parsedSt && typeof parsedSt === "object") setItemStyles(parsedSt)
+        }
+        const fpRaw = window.localStorage.getItem("scribespace.folderParents.v1")
+        if (fpRaw) {
+          const parsedFp = JSON.parse(fpRaw)
+          if (parsedFp && typeof parsedFp === "object") setFolderParents(parsedFp)
+        }
+      } catch {}
+      const raw = window.localStorage.getItem('scribespace.aestheticNotes.v1')
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        if (Array.isArray(parsed)) {
+          notesList = parsed.map((n) => sanitizeAestheticNote(n));
+          setSavedAestheticNotes(notesList);
+        }
+      }
+      // Backfill any saved recordings & attached slides into Library if not already present
+      const backfilled = [...existingLib];
+      for (const lec of lecturesList) {
+        if (lec.source === "manual") continue;
+        const alreadyInLib = backfilled.some(
+          (d) => d.linkedTranscriptId === lec.id || d.name.toLowerCase() === (lec.title || "").toLowerCase()
+        );
+        const linkedNoteIds = notesList.filter((n) => n.sourceTranscriptId === lec.id).map((n) => n.id);
+        if (!alreadyInLib) {
+          backfilled.push({
+            id: "rec-" + lec.id,
+            name: lec.title || "Lecture recording",
+            type: "AUD",
+            category: "Recordings",
+            location: "Recordings",
+            details: "Audio recording",
+            uploadedAt: lec.lectureDate || lec.savedAt?.slice(0, 10) || "Saved",
+            previewUrl: lec.audioURL,
+            linkedTranscriptId: lec.id,
+            linkedNoteIds,
+          });
+        }
+      }
+      for (const note of notesList) {
+        for (const slideName of note.attachedSlides || []) {
+          const existingSlide = backfilled.find((d) => d.name.toLowerCase() === slideName.toLowerCase());
+          if (existingSlide) {
+            existingSlide.linkedNoteIds = Array.from(new Set([...(existingSlide.linkedNoteIds || []), note.id]));
+            if (note.sourceTranscriptId && !existingSlide.linkedTranscriptId) {
+              existingSlide.linkedTranscriptId = note.sourceTranscriptId;
+            }
+          } else {
+            backfilled.push({
+              id: "slide-" + crypto.randomUUID(),
+              name: slideName,
+              type: slideName.toLowerCase().endsWith(".pdf") ? "PDF" : "DOC",
+              category: "Slides",
+              location: "Slides",
+              details: "Linked slide deck",
+              uploadedAt: note.date || "Saved",
+              linkedTranscriptId: note.sourceTranscriptId,
+              linkedNoteIds: [note.id],
+            });
+          }
+        }
+      }
+      if (backfilled.length > 0) {
+        setLibraryDocuments(backfilled);
+        try { window.localStorage.setItem("scribespace-library", JSON.stringify(backfilled)); } catch {}
+      }
+    } catch {}
+  }, [])
+
+  function formatFileSize(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  }
+
+  function classifyLibraryFile(file: File): { category: LibraryCategory; type: 'PDF' | 'AUD' | 'DOC' } {
+    const lower = file.name.toLowerCase()
+    if (file.type.startsWith('audio/') || file.type.startsWith('video/') || /\.(mp3|wav|m4a|webm|ogg|mp4|mov)$/.test(lower)) {
+      return { category: 'Recordings', type: 'AUD' }
+    }
+    if (/\.(ppt|pptx|key)$/.test(lower) || lower.includes('slide') || lower.includes('lecture')) {
+      return { category: 'Slides', type: 'PDF' }
+    }
+    if (file.type === 'application/pdf' || lower.endsWith('.pdf')) {
+      return { category: 'Documents', type: 'PDF' }
+    }
+    return { category: 'Documents', type: 'DOC' }
+  }
+
+  function registerFilesInLibrary(
+    files: File[],
+    options?: {
+      forceCategory?: LibraryCategory
+      linkedTranscriptId?: string
+      linkedNoteId?: string
+      customTitle?: string
+    },
+  ): LibraryDocument[] {
+    const nowLabel = new Date().toLocaleString([], {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+    const created: LibraryDocument[] = files.map((file) => {
+      const detected = classifyLibraryFile(file)
+      const category = options?.forceCategory || detected.category
+      const type: 'PDF' | 'AUD' | 'DOC' =
+        category === 'Recordings' ? 'AUD' : file.name.toLowerCase().endsWith('.pdf') || category === 'Slides' ? 'PDF' : 'DOC'
+      let previewUrl: string | undefined
+      try {
+        previewUrl = URL.createObjectURL(file)
+      } catch {}
+      return {
+        id: crypto.randomUUID(),
+        name: options?.customTitle?.trim() || file.name,
+        type,
+        category,
+        location: category,
+        details: formatFileSize(file.size),
+        uploadedAt: nowLabel,
+        previewUrl,
+        mimeType: file.type,
+        linkedTranscriptId: options?.linkedTranscriptId,
+        linkedNoteIds: options?.linkedNoteId ? [options.linkedNoteId] : [],
+      }
+    })
+    persistLibrary([...created, ...libraryDocuments])
+    return created
+  }
+
+  function openSlideInLibrary(slideName: string) {
+    const match = libraryDocuments.find(
+      (doc) => doc.name.toLowerCase() === slideName.toLowerCase() && (doc.category === 'Slides' || doc.category === 'Documents'),
+    )
+    setPostTranscribeStep(null)
+    setLibraryFilter(match?.category || 'Slides')
+    setSection('Library')
+    if (match) {
+      setOpenLibraryDocument(match)
+    }
+  }
+
+  function renameAestheticNote(noteId: string, rawNewTitle: string) {
+    const trimmed = rawNewTitle.trim()
+    if (!trimmed) return
+    const upperTitle = trimmed.toUpperCase()
+    const applyRename = (n: AestheticNote): AestheticNote =>
+      n.id === noteId
+        ? {
+            ...n,
+            title: upperTitle,
+            overview: {
+              ...n.overview,
+              heading: `1. What is ${trimmed}?`,
+            },
+          }
+        : n
+
+    if (generatedAestheticNote?.id === noteId) {
+      setGeneratedAestheticNote(applyRename(generatedAestheticNote))
+    }
+    persistAestheticNotes(savedAestheticNotes.map(applyRename))
+  }
+
+    function persistFolderParents(next: Record<string, string>) {
+    setFolderParents(next)
+    try { window.localStorage.setItem("scribespace.folderParents.v1", JSON.stringify(next)) } catch {}
+  }
+
+  function saveItemStyle(key: string, icon: string, color: string) {
+    const next = { ...itemStyles, [key]: { icon, color } }
+    setItemStyles(next)
+    try { window.localStorage.setItem("scribespace.itemStyles.v1", JSON.stringify(next)) } catch {}
+  }
+
+  function renameWorkspaceFolder(folder: WorkspaceFolder) {
+    setModalInputValue(folder.name)
+    setModalDialog({
+      title: "Rename folder",
+      label: "Folder name",
+      confirmLabel: "Save name",
+      onConfirm: async (newName) => {
+        if (!newName.trim()) return
+        const updated = await workspaceRequest<WorkspaceFolder>("PATCH", {
+          action: "renameFolder",
+          id: folder.id,
+          name: newName.trim(),
+        })
+        if (updated) {
+          setWorkspaceFolders((curr) => curr.map((f) => (f.id === folder.id ? updated : f)))
+        } else {
+          setWorkspaceFolders((curr) => curr.map((f) => (f.id === folder.id ? { ...f, name: newName.trim() } : f)))
+        }
+      },
+    })
+  }
+
+  function moveWorkspaceFolder(folder: WorkspaceFolder) {
+    const options = [
+      { value: "", label: "Top level (No parent folder)" },
+      ...workspaceFolders
+        .filter((f) => String(f.id) !== String(folder.id))
+        .map((f) => ({ value: String(f.id), label: `📁 ${f.name}` })),
+    ]
+    setModalInputValue(folderParents[String(folder.id)] || "")
+    setModalDialog({
+      title: `Move "${folder.name}" into a folder`,
+      label: "Parent folder",
+      confirmLabel: "Move folder",
+      selectOptions: options,
+      onConfirm: (parentId) => {
+        const next = { ...folderParents }
+        if (!parentId) {
+          delete next[String(folder.id)]
+        } else {
+          next[String(folder.id)] = parentId
+        }
+        persistFolderParents(next)
+      },
+    })
+  }
+
+  function deleteWorkspaceFolder(folder: WorkspaceFolder) {
+    setModalDialog({
+      title: `Delete "${folder.name}"?`,
+      description: "Notebooks and sub-folders inside will be kept and moved back to the top level.",
+      confirmLabel: "Delete folder",
+      danger: true,
+      onConfirm: async () => {
+        await workspaceRequest<WorkspaceFolder>("PATCH", { action: "deleteFolder", id: folder.id })
+        setWorkspaceFolders((curr) => curr.filter((f) => f.id !== folder.id))
+        setWorkspaceNotebooks((curr) =>
+          curr.map((nb) => (String(nb.folder ?? "") === String(folder.id) ? { ...nb, folder: null } : nb)),
+        )
+        const nextParents = { ...folderParents }
+        delete nextParents[String(folder.id)]
+        for (const [childId, pId] of Object.entries(nextParents)) {
+          if (pId === String(folder.id)) delete nextParents[childId]
+        }
+        persistFolderParents(nextParents)
+        setSelectedFolderIds((prev) => prev.filter((id) => id !== String(folder.id)))
+      },
+    })
+  }
+
+  function openSlideInLibrary(slideName: string) {
+    const match = libraryDocuments.find((doc) => doc.name.toLowerCase() === slideName.toLowerCase())
+    setPostTranscribeStep(null)
+    setLibraryFilter(match?.category || "Slides")
+    setSection("Library")
+    if (match) setOpenLibraryDocument(match)
+  }
+
+  function renameAestheticNote(noteId: string, rawNewTitle?: string) {
+    const target = savedAestheticNotes.find((n) => n.id === noteId) || generatedAestheticNote
+    const applyRename = (n: AestheticNote, newTitle: string): AestheticNote =>
+      n.id === noteId
+        ? {
+            ...n,
+            title: newTitle.toUpperCase(),
+            overview: { ...n.overview, heading: "1. What is " + newTitle + "?" },
+          }
+        : n
+
+    if (rawNewTitle !== undefined) {
+      const trimmed = rawNewTitle.trim()
+      if (!trimmed) return
+      if (generatedAestheticNote?.id === noteId) setGeneratedAestheticNote(applyRename(generatedAestheticNote, trimmed))
+      persistAestheticNotes(savedAestheticNotes.map((n) => applyRename(n, trimmed)))
+      return
+    }
+
+    setModalInputValue(target?.title || "")
+    setModalDialog({
+      title: "Rename study guide",
+      label: "Study guide title",
+      placeholder: "Enter a title",
+      confirmLabel: "Save title",
+      onConfirm: (val) => {
+        const trimmed = val.trim()
+        if (!trimmed) return
+        if (generatedAestheticNote?.id === noteId) setGeneratedAestheticNote(applyRename(generatedAestheticNote, trimmed))
+        persistAestheticNotes(savedAestheticNotes.map((n) => applyRename(n, trimmed)))
+      },
+    })
+  }
+
+  function moveAestheticNote(note: AestheticNote) {
+    const options = [
+      { value: "__unfiled__", label: "Unfiled (No notebook)" },
+      ...workspaceNotebooks.map((nb) => ({ value: String(nb.id), label: `📓 ${nb.title}` })),
+    ]
+    setModalInputValue(note.notebookId ? String(note.notebookId) : "__unfiled__")
+    setModalDialog({
+      title: "Move study guide to notebook",
+      label: "Destination notebook",
+      confirmLabel: "Move study guide",
+      selectOptions: options,
+      onConfirm: (selectedVal) => {
+        const nextNotebookId = selectedVal === "__unfiled__" ? undefined : selectedVal
+        persistAestheticNotes(
+          savedAestheticNotes.map((n) => (n.id === note.id ? { ...n, notebookId: nextNotebookId } : n)),
+        )
+      },
+    })
+  }
+
+  function deleteAestheticNote(note: AestheticNote) {
+    setModalDialog({
+      title: `Delete "${note.title}"?`,
+      description: "Your original recording, slides, and transcript in Library and Transcripts will stay untouched.",
+      confirmLabel: "Delete study guide",
+      danger: true,
+      onConfirm: () => {
+        persistAestheticNotes(savedAestheticNotes.filter((n) => n.id !== note.id))
+        if (activeViewedNoteId === note.id) setActiveViewedNoteId(null)
+      },
+    })
+  }
+
+  function persistAestheticNotes(notes: AestheticNote[]) {
+    setSavedAestheticNotes(notes)
+    try {
+      window.localStorage.setItem('scribespace.aestheticNotes.v1', JSON.stringify(notes))
+    } catch {}
+  }
+
+  function startAestheticNoteGeneration(includeSlides: boolean) {
+    setPostTranscribeStep(null)
+    const phrases = [
+      'Analyzing lecture structure and key concepts…',
+      includeSlides && workflowSlides.length > 0
+        ? `Uploading and aligning ${workflowSlides.length} slide deck(s)…`
+        : 'Extracting core definitions and takeaways…',
+      'Building visual concept flows & memory tricks…',
+      'Applying pastel highlights & study-sheet layout…',
+    ]
+    setNoteGenOverlay({ active: true, progress: 12, phrase: phrases[0] })
+
+    let stepIdx = 0
+    const interval = window.setInterval(() => {
+      stepIdx += 1
+      const nextProgress = Math.min(92, 12 + stepIdx * 24)
+      const nextPhrase = phrases[Math.min(phrases.length - 1, stepIdx)]
+      setNoteGenOverlay({ active: true, progress: nextProgress, phrase: nextPhrase })
+    }, 650)
+
+    window.setTimeout(() => {
+      window.clearInterval(interval)
+      const created = generateAestheticNoteFromTranscript({
+        title: lectureTitle || 'Lecture Notes',
+        transcriptText: transcript,
+        attachedSlideNames: includeSlides ? workflowSlides.map((f) => f.name) : [],
+        sourceTranscriptId: currentLectureId || undefined,
+      })
+      let nextLib = [...libraryDocuments];
+      if (includeSlides && workflowSlides.length > 0) {
+        const nowLabel = new Date().toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" });
+        for (const file of workflowSlides) {
+          const idx = nextLib.findIndex((d) => d.name.toLowerCase() === file.name.toLowerCase());
+          let previewUrl: string | undefined;
+          try { previewUrl = URL.createObjectURL(file); } catch {}
+          if (idx !== -1) {
+            nextLib[idx] = {
+              ...nextLib[idx],
+              previewUrl: previewUrl || nextLib[idx].previewUrl,
+              mimeType: file.type || nextLib[idx].mimeType,
+              linkedTranscriptId: currentLectureId || nextLib[idx].linkedTranscriptId,
+              linkedNoteIds: Array.from(new Set([...(nextLib[idx].linkedNoteIds || []), created.id])),
+            };
+          } else {
+            nextLib.unshift({
+              id: crypto.randomUUID(),
+              name: file.name,
+              type: file.name.toLowerCase().endsWith(".pdf") ? "PDF" : "DOC",
+              category: "Slides",
+              location: "Slides",
+              details: formatFileSize(file.size),
+              uploadedAt: nowLabel,
+              previewUrl,
+              mimeType: file.type,
+              linkedTranscriptId: currentLectureId || undefined,
+              linkedNoteIds: [created.id],
+            });
+          }
+        }
+      }
+      if (currentLectureId) {
+        nextLib = nextLib.map((doc) =>
+          doc.linkedTranscriptId === currentLectureId
+            ? { ...doc, linkedNoteIds: Array.from(new Set([...(doc.linkedNoteIds || []), created.id])) }
+            : doc
+        );
+      }
+      persistLibrary(nextLib);
+      setGeneratedAestheticNote(created)
+      setSaveTargetNotebookId(workspaceNotebooks[0]?.id ? String(workspaceNotebooks[0].id) : '')
+      setShowInlineNotebookForm(workspaceNotebooks.length === 0)
+      setNoteGenOverlay({ active: false, progress: 100, phrase: 'Complete!' })
+      setPostTranscribeStep('note-preview')
+    }, 2700)
+  }
+
+  function finalizeSaveAestheticNote(targetNotebookId?: string) {
+    if (!generatedAestheticNote) return
+    const finalNote: AestheticNote = {
+      ...generatedAestheticNote,
+      notebookId: targetNotebookId || undefined,
+    }
+    const updated = [finalNote, ...savedAestheticNotes.filter((n) => n.id !== finalNote.id)]
+    persistAestheticNotes(updated)
+    setActiveViewedNoteId(finalNote.id)
+    setPostTranscribeStep(null)
+    setWorkflowSlides([])
+    setIsEditingFromWorkflow(false)
+    setSaveSuccessBanner(
+      targetNotebookId
+        ? '✓ Aesthetic notes saved to your notebook!'
+        : '✓ Aesthetic notes saved to Notes!',
+    )
+    setTimeout(() => setSaveSuccessBanner(null), 4500)
+    setSection('Notes')
   }
 
   function loadLecture(lecture: SavedLecture) {
@@ -508,7 +1036,7 @@ export default function AppShell({
   }
 
   function deleteTranscript() {
-    if (!currentLectureId || !window.confirm('Delete this transcript? This cannot be undone.')) return
+    if (!currentLectureId || !true) return
     const remaining = savedLectures.filter((lecture) => lecture.id !== currentLectureId)
     persistLectures(remaining)
     if (remaining[0]) {
@@ -545,27 +1073,109 @@ export default function AppShell({
     }
   }
 
-  async function createWorkspaceFolder() {
-    const name = window.prompt('Folder name')
-    if (!name?.trim()) return
-    const folder = await workspaceRequest<WorkspaceFolder>('POST', { action: 'createFolder', name })
-    if (folder) {
-      setWorkspaceFolders((current) => [...current, folder].sort((a, b) => a.name.localeCompare(b.name)))
-      setSelectedFolder(folder.id)
-    }
+  function createWorkspaceFolder() {
+    setModalInputValue("")
+    setModalDialog({
+      title: "Create a new folder",
+      label: "Folder name",
+      placeholder: "e.g., Fall 2026, IS451, Biology",
+      confirmLabel: "Create folder",
+      onConfirm: async (name) => {
+        if (!name.trim()) return
+        const folder = await workspaceRequest<WorkspaceFolder>("POST", { action: "createFolder", name: name.trim() })
+        if (folder) {
+          setWorkspaceFolders((current) => [...current, folder].sort((a, b) => a.name.localeCompare(b.name)))
+          setSelectedFolder(folder.id)
+        }
+      },
+    })
   }
 
-  async function createWorkspaceNotebook() {
-    const title = window.prompt('Notebook title')
-    if (!title?.trim()) return
-    const folder = selectedFolder === 'all' ? undefined : selectedFolder
-    const notebook = await workspaceRequest<WorkspaceNotebook>('POST', { action: 'createNotebook', title, folder })
-    if (notebook) {
-      setWorkspaceNotebooks((current) => [notebook, ...current])
-      setSelectedNotebook(notebook.id)
-      setSelectedNote(undefined)
-      setSection('Notes')
-    }
+  function createWorkspaceNotebook() {
+    setModalInputValue("")
+    setModalDialog({
+      title: "Create a new notebook",
+      label: "Notebook title",
+      placeholder: "e.g., Lecture Notes, Exam Prep",
+      confirmLabel: "Create notebook",
+      onConfirm: async (title) => {
+        if (!title.trim()) return
+        const folder = selectedFolder === "all" ? undefined : selectedFolder
+        const notebook = await workspaceRequest<WorkspaceNotebook>("POST", { action: "createNotebook", title: title.trim(), folder })
+        if (notebook) {
+          setWorkspaceNotebooks((current) => [notebook, ...current])
+          setSelectedNotebook(notebook.id)
+          setSelectedNote(undefined)
+          setSection("Notes")
+        }
+      },
+    })
+  }
+
+  function renameWorkspaceNotebook(notebook: WorkspaceNotebook) {
+    setModalInputValue(notebook.title)
+    setModalDialog({
+      title: "Rename notebook",
+      label: "Notebook title",
+      confirmLabel: "Save title",
+      onConfirm: async (title) => {
+        if (!title.trim()) return
+        const updated = await workspaceRequest<WorkspaceNotebook>("PATCH", {
+          action: "renameNotebook",
+          id: notebook.id,
+          title: title.trim(),
+        })
+        if (updated) {
+          setWorkspaceNotebooks((current) => current.map((nb) => (nb.id === notebook.id ? updated : nb)))
+        } else {
+          setWorkspaceNotebooks((current) =>
+            current.map((nb) => (nb.id === notebook.id ? { ...nb, title: title.trim() } : nb)),
+          )
+        }
+      },
+    })
+  }
+
+  function promptMoveWorkspaceNotebook(notebook: WorkspaceNotebook) {
+    const options = [
+      { value: "", label: "No folder (Top level)" },
+      ...workspaceFolders.map((f) => ({ value: String(f.id), label: `📁 ${f.name}` })),
+    ]
+    setModalInputValue(notebook.folder ? String(notebook.folder) : "")
+    setModalDialog({
+      title: `Move "${notebook.title}" to folder`,
+      label: "Destination folder",
+      confirmLabel: "Move notebook",
+      selectOptions: options,
+      onConfirm: async (folderId) => {
+        await moveWorkspaceNotebook(notebook, folderId)
+      },
+    })
+  }
+
+  function deleteWorkspaceNotebook(notebook: WorkspaceNotebook) {
+    setModalDialog({
+      title: `Delete "${notebook.title}"?`,
+      description: "Any study guides linked to this notebook will remain safe in Unfiled.",
+      confirmLabel: "Delete notebook",
+      danger: true,
+      onConfirm: async () => {
+        await workspaceRequest<WorkspaceNotebook>("PATCH", {
+          action: "deleteNotebook",
+          id: notebook.id,
+        })
+        setWorkspaceNotebooks((current) => current.filter((nb) => nb.id !== notebook.id))
+        persistAestheticNotes(
+          savedAestheticNotes.map((sn) =>
+            String(sn.notebookId ?? "") === String(notebook.id) ? { ...sn, notebookId: undefined } : sn,
+          ),
+        )
+        if (selectedNotebook === notebook.id) {
+          setSelectedNotebook(undefined)
+          setSelectedNote(undefined)
+        }
+      },
+    })
   }
 
   async function moveWorkspaceNotebook(notebook: WorkspaceNotebook, folderValue: string) {
@@ -641,19 +1251,63 @@ export default function AppShell({
   }
 
   function editLibraryDocument(document: LibraryDocument) {
-    const name = window.prompt('Document name', document.name)
-    if (!name?.trim()) return
-    const updated = { ...document, name: name.trim() }
-    persistLibrary(libraryDocuments.map((item) => item.id === document.id ? updated : item))
+    setModalInputValue(document.name)
+    setModalDialog({
+      title: "Rename file everywhere",
+      label: "Updates this name in Library, Transcripts, and Notes",
+      confirmLabel: "Rename file",
+      onConfirm: (rawName) => {
+        if (!rawName.trim()) return
+        const newName = rawName.trim()
+    const oldName = document.name
+
+    // 1. Update in Library
+    const updated = { ...document, name: newName }
+    persistLibrary(libraryDocuments.map((item) => (item.id === document.id ? updated : item)))
     if (openLibraryDocument?.id === document.id) setOpenLibraryDocument(updated)
+
+    // 2. If it's a recording linked to a transcript, rename the transcript too
+    if (document.linkedTranscriptId) {
+      persistLectures(
+        savedLectures.map((lec) => (lec.id === document.linkedTranscriptId ? { ...lec, title: newName } : lec)),
+      )
+      if (currentLectureId === document.linkedTranscriptId) {
+        setLectureTitle(newName)
+      }
+    }
+
+    // 3. Update any attachedSlides references in Aesthetic Study Guides
+    const updatedNotes = savedAestheticNotes.map((note) => ({
+      ...note,
+      attachedSlides: note.attachedSlides.map((s) => (s.toLowerCase() === oldName.toLowerCase() ? newName : s)),
+    }))
+    persistAestheticNotes(updatedNotes)
+    if (generatedAestheticNote) {
+      setGeneratedAestheticNote({
+        ...generatedAestheticNote,
+        attachedSlides: generatedAestheticNote.attachedSlides.map((s) =>
+          s.toLowerCase() === oldName.toLowerCase() ? newName : s,
+        ),
+      })
+    }
+      },
+    })
   }
 
   function moveLibraryDocument(document: LibraryDocument) {
-    const location = window.prompt('Move to class, folder, or notebook', document.location)
-    if (!location?.trim()) return
-    const updated = { ...document, location: location.trim() }
-    persistLibrary(libraryDocuments.map((item) => item.id === document.id ? updated : item))
-    if (openLibraryDocument?.id === document.id) setOpenLibraryDocument(updated)
+    setModalInputValue(document.location || "")
+    setModalDialog({
+      title: `Move "${document.name}"`,
+      label: "Class, folder, or notebook",
+      placeholder: "e.g., IS451, Slides, Fall 2026",
+      confirmLabel: "Move file",
+      onConfirm: (location) => {
+        if (!location.trim()) return
+        const updated = { ...document, location: location.trim() }
+        persistLibrary(libraryDocuments.map((item) => (item.id === document.id ? updated : item)))
+        if (openLibraryDocument?.id === document.id) setOpenLibraryDocument(updated)
+      },
+    })
   }
 
   function duplicateLibraryDocument(document: LibraryDocument) {
@@ -667,9 +1321,30 @@ export default function AppShell({
   }
 
   function deleteLibraryDocument(document: LibraryDocument) {
-    if (!window.confirm(`Delete “${document.name}”? This cannot be undone.`)) return
-    persistLibrary(libraryDocuments.filter((item) => item.id !== document.id))
-    if (openLibraryDocument?.id === document.id) setOpenLibraryDocument(undefined)
+    setLibraryDeleteTarget(document)
+  }
+
+  function confirmDeleteLibraryDocument() {
+    if (!libraryDeleteTarget) return
+    const target = libraryDeleteTarget
+    // Remove from Library
+    persistLibrary(libraryDocuments.filter((item) => item.id !== target.id))
+    // Remove slide link badge from notes while preserving all generated study guide content & transcripts
+    const cleanedNotes = savedAestheticNotes.map((note) => ({
+      ...note,
+      attachedSlides: note.attachedSlides.filter((s) => s.toLowerCase() !== target.name.toLowerCase()),
+    }))
+    persistAestheticNotes(cleanedNotes)
+    if (generatedAestheticNote) {
+      setGeneratedAestheticNote({
+        ...generatedAestheticNote,
+        attachedSlides: generatedAestheticNote.attachedSlides.filter(
+          (s) => s.toLowerCase() !== target.name.toLowerCase(),
+        ),
+      })
+    }
+    if (openLibraryDocument?.id === target.id) setOpenLibraryDocument(undefined)
+    setLibraryDeleteTarget(null)
   }
 
   async function saveAccount(event: FormEvent<HTMLFormElement>) {
@@ -731,12 +1406,76 @@ export default function AppShell({
     : libraryDocuments.filter((document) => document.category === libraryFilter)
 
   return (
-    <div className="app-frame">
+    <div className="app-frame" style={sidebarHidden ? { gridTemplateColumns: "1fr" } : undefined}>
+      {!sidebarHidden && (
       <aside className="sidebar">
         <div>
           <Link className="brand" href="/">Scribe<span>Space</span></Link>
           <nav aria-label="Main navigation">
-            {nav.map((item) => <button className={section === item.label ? 'nav-item active' : 'nav-item'} key={item.label} onClick={() => setSection(item.label)}><Icon name={item.icon} />{item.label}</button>)}
+            {nav.map((item) => {
+              if (item.label === 'Transcripts') {
+                const isStudyActive = section === 'Transcripts' || section === 'Notes'
+                return (
+                  <div key="study-space-group" style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    <button
+                      type="button"
+                      className={isStudyActive ? 'nav-item active' : 'nav-item'}
+                      aria-expanded={studyMenuOpen}
+                      onClick={() => setStudyMenuOpen((prev) => !prev)}
+                      style={{ justifyContent: 'space-between' }}
+                    >
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '10px' }}>
+                        <Icon name="book" />
+                        Study Space
+                      </span>
+                      <span style={{ fontSize: '11px', opacity: 0.75 }}>{studyMenuOpen ? '▾' : '▸'}</span>
+                    </button>
+                    {studyMenuOpen && (
+                      <div style={{ paddingLeft: '22px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        <button
+                          type="button"
+                          className={section === 'Transcripts' ? 'nav-item active' : 'nav-item'}
+                          onClick={() => {
+                            setPostTranscribeStep(null)
+                            setSection('Transcripts')
+                          }}
+                          style={{ fontSize: '13.5px', padding: '8px 12px' }}
+                        >
+                          <Icon name="note" size={16} />
+                          Transcripts
+                        </button>
+                        <button
+                          type="button"
+                          className={section === 'Notes' ? 'nav-item active' : 'nav-item'}
+                          onClick={() => {
+                            setPostTranscribeStep(null)
+                            setSection('Notes')
+                          }}
+                          style={{ fontSize: '13.5px', padding: '8px 12px' }}
+                        >
+                          <Icon name="book" size={16} />
+                          Notes
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )
+              }
+              if (item.label === 'Notes') return null
+              return (
+                <button
+                  className={section === item.label && !postTranscribeStep ? 'nav-item active' : 'nav-item'}
+                  key={item.label}
+                  onClick={() => {
+                    setPostTranscribeStep(null)
+                    setSection(item.label)
+                  }}
+                >
+                  <Icon name={item.icon} />
+                  {item.label}
+                </button>
+              )
+            })}
           </nav>
         </div>
         <div>
@@ -744,14 +1483,423 @@ export default function AppShell({
           <button className="profile" onClick={() => setSection('Account')}><span className="avatar">{initials}</span><div><strong>{displayName}</strong><small>{profile.username ? `@${profile.username}` : 'Add a username'}</small></div><Icon name="chevron" size={16} /></button>
         </div>
       </aside>
+      )}
 
       <main className="workspace">
         <header className="topbar">
+          <button
+            type="button"
+            onClick={() => setSidebarHidden((prev) => !prev)}
+            aria-label={sidebarHidden ? "Show navigation sidebar" : "Hide navigation sidebar"}
+            title={sidebarHidden ? "Show sidebar" : "Hide sidebar"}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              width: "34px",
+              height: "34px",
+              borderRadius: "8px",
+              border: "1px solid #e2e8f0",
+              background: "#ffffff",
+              color: "#334155",
+              cursor: "pointer",
+              marginRight: "8px",
+              flexShrink: 0,
+            }}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+              <path d="M9 3v18" />
+            </svg>
+          </button>
           <div className="search"><Icon name="search" /><input aria-label="Search all notes and classes" placeholder="Search notes, classes, or people" /></div>
           <div className="top-actions"><span className={transcriptDirty ? 'sync-dot unsaved' : 'sync-dot'} /><span aria-live="polite">{transcriptDirty ? 'Unsaved transcript changes' : 'All changes saved'}</span><form action="/auth/logout" method="post"><button className="text-link" type="submit">Sign out</button></form></div>
         </header>
 
-        {section === 'Home' && <div className="page-content">
+        {/* Translucent Dark Loading Overlay for Aesthetic Note Generation */}
+        {noteGenOverlay.active && (
+          <div
+            role="status"
+            aria-live="polite"
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 9999,
+              background: 'rgba(13, 16, 26, 0.80)',
+              backdropFilter: 'blur(6px)',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '32px',
+              color: '#ffffff',
+            }}
+          >
+            <div style={{ width: 'min(820px, 90vw)', textAlign: 'center' }}>
+              <div
+                style={{
+                  width: '100%',
+                  height: '22px',
+                  borderRadius: '999px',
+                  background: 'rgba(255, 255, 255, 0.16)',
+                  overflow: 'hidden',
+                  border: '1px solid rgba(255, 255, 255, 0.25)',
+                  boxShadow: '0 8px 30px rgba(0, 0, 0, 0.45)',
+                }}
+              >
+                <div
+                  style={{
+                    width: `${noteGenOverlay.progress}%`,
+                    height: '100%',
+                    background: 'linear-gradient(90deg, #818cf8 0%, #c084fc 50%, #34d399 100%)',
+                    transition: 'width 0.45s ease',
+                  }}
+                />
+              </div>
+              <p
+                style={{
+                  marginTop: '20px',
+                  fontSize: '18px',
+                  fontWeight: 600,
+                  letterSpacing: '0.01em',
+                  color: '#f8fafc',
+                }}
+              >
+                {noteGenOverlay.phrase}
+              </p>
+              <p style={{ marginTop: '6px', fontSize: '13.5px', color: '#cbd5e1' }}>
+                Organizing your lecture into an aesthetic study guide…
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Step 1: Review & Edit Prompt */}
+        {postTranscribeStep === 'review-prompt' && (
+          <div className="page-content focused-page" style={{ maxWidth: '640px', margin: '48px auto', textAlign: 'center' }}>
+            <div style={{ background: '#ffffff', borderRadius: '20px', padding: '36px', border: '1px solid #e2e8f0', boxShadow: '0 12px 32px rgba(15,23,42,0.06)' }}>
+              <p className="eyebrow">Transcript Saved</p>
+              <h1 style={{ fontSize: '26px', marginBottom: '12px' }}>Would you like to review and edit your transcript?</h1>
+              <div style={{ textAlign: 'left', margin: '18px auto 20px', maxWidth: '460px' }}>
+                <label
+                  htmlFor="workflow-rename-input"
+                  style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}
+                >
+                  Recording name
+                </label>
+                <input
+                  id="workflow-rename-input"
+                  type="text"
+                  value={lectureTitle}
+                  onChange={(e) => {
+                    const nextTitle = e.target.value
+                    setLectureTitle(nextTitle)
+                    if (currentLectureId) {
+                      persistLectures(
+                        savedLectures.map((item) =>
+                          item.id === currentLectureId ? { ...item, title: nextTitle.trim() || 'Untitled lecture' } : item
+                        )
+                      )
+                    }
+                  }}
+                  placeholder="Rename this recording"
+                  style={{
+                    width: '100%',
+                    padding: '10px 12px',
+                    borderRadius: '10px',
+                    border: '1px solid #cbd5e1',
+                    fontSize: '14px',
+                  }}
+                />
+              </div>
+              <p style={{ color: '#475569', marginBottom: '26px' }}>
+                We saved <strong>{lectureTitle || 'your transcript'}</strong>
+                {transcriptSegments.filter((s) => s.flagged).length > 0
+                  ? ` and flagged ${transcriptSegments.filter((s) => s.flagged).length} section(s) that may need a quick look.`
+                  : '.'}
+              </p>
+              <div style={{ display: 'flex', justifyContent: 'center', gap: '14px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => {
+                    setIsEditingFromWorkflow(true)
+                    setPostTranscribeStep(null)
+                    setSection('Transcripts')
+                  }}
+                >
+                  Edit transcript
+                </button>
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={() => setPostTranscribeStep('generate-prompt')}
+                >
+                  Finish →
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Step 2: Ask to Generate Aesthetic Notes */}
+        {postTranscribeStep === 'generate-prompt' && (
+          <div className="page-content focused-page" style={{ maxWidth: '640px', margin: '48px auto', textAlign: 'center' }}>
+            <div style={{ background: '#ffffff', borderRadius: '20px', padding: '36px', border: '1px solid #e2e8f0', boxShadow: '0 12px 32px rgba(15,23,42,0.06)' }}>
+              <p className="eyebrow">Aesthetic Study Guide</p>
+              <h1 style={{ fontSize: '26px', marginBottom: '12px' }}>Would you like to generate aesthetic notes?</h1>
+              <p style={{ color: '#475569', marginBottom: '26px' }}>
+                Turn your transcript into an organized study sheet with highlighted key concepts, memory tricks, flow diagrams, and comparison tables.
+              </p>
+              <div style={{ display: 'flex', justifyContent: 'center', gap: '14px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => {
+                    setPostTranscribeStep(null)
+                    setSection('Transcripts')
+                  }}
+                >
+                  No, go to Transcripts
+                </button>
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={() => setPostTranscribeStep('slide-upload')}
+                >
+                  Yes, generate notes ✨
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Step 3: Encourage Uploading Class Slides */}
+        {postTranscribeStep === 'slide-upload' && (
+          <div className="page-content focused-page" style={{ maxWidth: '680px', margin: '40px auto' }}>
+            <div style={{ background: '#ffffff', borderRadius: '20px', padding: '36px', border: '1px solid #e2e8f0', boxShadow: '0 12px 32px rgba(15,23,42,0.06)' }}>
+              <p className="eyebrow">Optional Context</p>
+              <h1 style={{ fontSize: '26px', marginBottom: '10px' }}>Upload class slides that connect to this lecture</h1>
+              <p style={{ color: '#475569', marginBottom: '20px' }}>
+                Adding your lecture slides helps connect diagrams, formulas, and key terminology to your generated study guide.
+              </p>
+
+              <label
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  padding: '28px',
+                  borderRadius: '14px',
+                  border: '2px dashed #a5b4fc',
+                  background: '#f8fafc',
+                  cursor: 'pointer',
+                  marginBottom: '16px',
+                  textAlign: 'center',
+                }}
+              >
+                <Icon name="upload" size={24} />
+                <strong style={{ marginTop: '8px' }}>Choose lecture slides (PDF, PPTX, PNG, JPG)</strong>
+                <span style={{ fontSize: '13px', color: '#64748b', marginTop: '4px' }}>
+                  Optional — you can also finish without uploading slides
+                </span>
+                <input
+                  type="file"
+                  multiple
+                  accept=".pdf,.ppt,.pptx,.png,.jpg,.jpeg,.webp"
+                  style={{ display: 'none' }}
+                  onChange={(e) => {
+                    const files = Array.from(e.target.files || [])
+                    if (files.length > 0) setWorkflowSlides((prev) => [...prev, ...files])
+                  }}
+                />
+              </label>
+
+              {workflowSlides.length > 0 && (
+                <ul style={{ listStyle: 'none', padding: 0, margin: '0 0 20px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  {workflowSlides.map((file, idx) => (
+                    <li
+                      key={`${file.name}-${idx}`}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '8px 12px',
+                        borderRadius: '8px',
+                        background: '#eef2ff',
+                        fontSize: '13.5px',
+                      }}
+                    >
+                      <span>📎 {file.name}</span>
+                      <button
+                        type="button"
+                        className="text-link"
+                        onClick={() => setWorkflowSlides((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        Remove
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => startAestheticNoteGeneration(false)}
+                >
+                  Finish without uploading
+                </button>
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={() => startAestheticNoteGeneration(true)}
+                >
+                  {workflowSlides.length > 0 ? 'Generate notes with slides ✨' : 'Generate notes ✨'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Step 5: Generated Aesthetic Note Preview + Save to Notebook or Notes */}
+        {postTranscribeStep === 'note-preview' && generatedAestheticNote && (
+          <div className="page-content focused-page" style={{ maxWidth: '980px', margin: '0 auto' }}>
+            <div
+              style={{
+                background: '#ffffff',
+                borderRadius: '16px',
+                padding: '20px 24px',
+                border: '1px solid #cbd5e1',
+                marginBottom: '24px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '14px',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+                <div>
+                  <p className="eyebrow" style={{ marginBottom: '2px' }}>Study Guide Ready</p>
+                  <h2 style={{ margin: 0, fontSize: '20px' }}>Where would you like to save these notes?</h2>
+                  <div style={{ marginTop: '10px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <label htmlFor="preview-note-rename-input" style={{ fontSize: '13px', fontWeight: 600, color: '#334155' }}>
+                      Note title:
+                    </label>
+                    <input
+                      id="preview-note-rename-input"
+                      type="text"
+                      defaultValue={generatedAestheticNote.title}
+                      onBlur={(e) => renameAestheticNote(generatedAestheticNote.id, e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') renameAestheticNote(generatedAestheticNote.id, (e.target as HTMLInputElement).value)
+                      }}
+                      placeholder="Rename this study guide"
+                      style={{
+                        padding: '6px 10px',
+                        borderRadius: '8px',
+                        border: '1px solid #cbd5e1',
+                        fontSize: '13.5px',
+                        minWidth: '280px',
+                      }}
+                    />
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => finalizeSaveAestheticNote(undefined)}
+                >
+                  Save as Note (Unfiled)
+                </button>
+              </div>
+
+              {workspaceNotebooks.length === 0 && !showInlineNotebookForm ? (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', fontSize: '14px', color: '#475569' }}>
+                  <span>No notebooks yet.</span>
+                  <button
+                    type="button"
+                    className="primary-button compact-button"
+                    onClick={() => setShowInlineNotebookForm(true)}
+                  >
+                    + Create notebook
+                  </button>
+                </div>
+              ) : (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                  {workspaceNotebooks.length > 0 && (
+                    <>
+                      <select
+                        aria-label="Choose a notebook"
+                        value={saveTargetNotebookId}
+                        onChange={(e) => setSaveTargetNotebookId(e.target.value)}
+                        style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '14px' }}
+                      >
+                        <option value="">Select a notebook…</option>
+                        {workspaceNotebooks.map((nb) => (
+                          <option key={nb.id} value={String(nb.id)}>
+                            {nb.title}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="primary-button compact-button"
+                        disabled={!saveTargetNotebookId}
+                        onClick={() => finalizeSaveAestheticNote(saveTargetNotebookId)}
+                      >
+                        Save to Notebook
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    className="text-link"
+                    onClick={() => setShowInlineNotebookForm((prev) => !prev)}
+                  >
+                    + Create notebook
+                  </button>
+                </div>
+              )}
+
+              {showInlineNotebookForm && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                  <input
+                    type="text"
+                    placeholder="New notebook name (e.g., CS 101)"
+                    value={newInlineNotebookName}
+                    onChange={(e) => setNewInlineNotebookName(e.target.value)}
+                    style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '14px', minWidth: '240px' }}
+                  />
+                  <button
+                    type="button"
+                    className="primary-button compact-button"
+                    onClick={() => {
+                      const trimmed = newInlineNotebookName.trim()
+                      if (!trimmed) return
+                      const newNbId = crypto.randomUUID()
+                      setWorkspaceNotebooks((prev: any[]) => [
+                        { id: newNbId, title: trimmed, folder: selectedFolder === 'all' ? undefined : selectedFolder },
+                        ...prev,
+                      ])
+                      setSaveTargetNotebookId(newNbId)
+                      setNewInlineNotebookName('')
+                      setShowInlineNotebookForm(false)
+                      finalizeSaveAestheticNote(newNbId)
+                    }}
+                  >
+                    Create & Save
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <AestheticNoteView note={generatedAestheticNote} onOpenSlide={openSlideInLibrary} />
+          </div>
+        )}
+
+        {!postTranscribeStep && section === 'Home' && <div className="page-content">
           <section className="welcome">
             <div>
               <p className="eyebrow">{new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}</p>
@@ -829,7 +1977,7 @@ export default function AppShell({
           </section>
         </div>}
 
-        {section === 'Record' && (
+        {!postTranscribeStep && section === 'Record' && (
           <div className="page-content focused-page">
             <p className="eyebrow">Device import</p>
             <h1>Bring your lecture home</h1>
@@ -848,7 +1996,7 @@ export default function AppShell({
                 Choose device files
                 <input
                   type="file"
-                  accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm,.json"
+                  accept="audio/*,video/*,.mp4,.m4a,.mov,.webm,.wav,.mp3,.m4a,.ogg,.webm,.json"
                   multiple
                   onChange={(event) => importDeviceFiles(event.target.files)}
                 />
@@ -872,12 +2020,68 @@ export default function AppShell({
                 </div>
               </div>
               <div className="transcription-actions">
-                <button className="primary-button compact-button" disabled={!audioFile || processing} onClick={transcribeImportedAudio}>
+                {transcriptionError && (
+              <div
+                role="alert"
+                style={{
+                  marginBottom: '12px',
+                  padding: '12px 14px',
+                  borderRadius: '10px',
+                  background: '#fef2f2',
+                  border: '1px solid #fecaca',
+                  color: '#991b1b',
+                  fontSize: '14px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '12px',
+                }}
+              >
+                <span>⚠️ {transcriptionError}</span>
+                <button
+                  type="button"
+                  onClick={() => setTranscriptionError(null)}
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    color: '#991b1b',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+            {audioFile && (
+              <div style={{ marginBottom: '12px', width: '100%' }}>
+                <label
+                  htmlFor="record-title-input"
+                  style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}
+                >
+                  Recording name
+                </label>
+                <input
+                  id="record-title-input"
+                  type="text"
+                  value={lectureTitle}
+                  onChange={(e) => setLectureTitle(e.target.value)}
+                  placeholder="Enter a name for this lecture or recording"
+                  style={{
+                    width: '100%',
+                    padding: '9px 12px',
+                    borderRadius: '10px',
+                    border: '1px solid #cbd5e1',
+                    fontSize: '14px',
+                    background: '#ffffff',
+                  }}
+                />
+              </div>
+            )}
+            <button className="primary-button compact-button" disabled={!audioFile || processing} onClick={transcribeImportedAudio}>
                   {processing ? 'Transcribing…' : 'Transcribe locally'}
                 </button>
-                <button className="secondary-button" disabled={processing} onClick={() => loadDemoTranscript('Demonstration mode was selected.')}>
-                  Use demonstration transcript
-                </button>
+                
               </div>
               {(processing || processingMessage) && (
                 <div className="processing-status" aria-live="polite">
@@ -917,16 +2121,60 @@ export default function AppShell({
               </section>
             )}
 
-            <div className="upload-zone">
-              <Icon name="upload" size={28} />
-              <strong>Add lecture slides or reference files</strong>
-              <span>PDF, PowerPoint, images, or text files</span>
-              <input aria-label="Upload lecture files" type="file" multiple />
-            </div>
+            
+            {referenceFiles.length > 0 && (
+              <div style={{ marginTop: '12px', display: 'grid', gap: '8px' }}>
+                <strong style={{ fontSize: '13px' }}>Attached lecture files ({referenceFiles.length})</strong>
+                {referenceFiles.map((file) => (
+                  <div
+                    key={file.id}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '10px 14px',
+                      borderRadius: '10px',
+                      background: 'rgba(108, 92, 231, 0.06)',
+                      border: '1px solid rgba(108, 92, 231, 0.2)',
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontWeight: 600, fontSize: '14px' }}>{file.name}</div>
+                      <div style={{ fontSize: '12px', opacity: 0.75 }}>{file.size}</div>
+                    </div>
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <a
+                        href={file.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="secondary-button"
+                        style={{ padding: '5px 10px', fontSize: '12px', textDecoration: 'none' }}
+                      >
+                        Open
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => setReferenceFiles((prev) => prev.filter((item) => item.id !== file.id))}
+                        style={{
+                          padding: '5px 10px',
+                          fontSize: '12px',
+                          borderRadius: '8px',
+                          border: '1px solid rgba(0,0,0,0.15)',
+                          background: '#fff',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
-        {section === 'Transcripts' && (
+        {!postTranscribeStep && section === 'Transcripts' && (
           <div className="page-content focused-page transcript-workspace">
             <h1>Transcription workspace</h1>
             <div className="editor-layout notes-workspace">
@@ -1000,6 +2248,20 @@ export default function AppShell({
                     >
                       Save
                     </button>
+                    <button
+                      type="button"
+                      className="primary-button compact-button"
+                      disabled={!transcript.trim()}
+                      onClick={async () => {
+                        await saveLecture()
+                        setWorkflowSlides([])
+                        setIsEditingFromWorkflow(false)
+                        setPostTranscribeStep('slide-upload')
+                      }}
+                      style={{ padding: '5px 12px', fontSize: '12px' }}
+                    >
+                      Generate Notes ✨
+                    </button>
                     <button className="new-transcript-inline icon-only-button" aria-label="New transcript" title="New transcript" onClick={createTranscript}><Icon name="plus" size={15} /></button>
                     <details className="transcript-menu">
                       <summary aria-label="Transcript actions">•••</summary>
@@ -1015,7 +2277,7 @@ export default function AppShell({
                 {audioURL && (
                   <div style={{ margin: '12px 0', padding: '12px', borderRadius: '12px', background: 'rgba(108, 92, 231, 0.07)' }}>
                     <div style={{ fontSize: '12px', fontWeight: 600, marginBottom: '6px', color: '#3b2f8c' }}>
-                      Lecture Audio — click any timestamp to jump
+                      Lecture Audio — click any timestamp to jump{transcriptSegments.filter((s) => s.flagged).length > 0 ? ` (${transcriptSegments.filter((s) => s.flagged).length} flagged for review)` : ''}
                     </div>
                     <audio ref={transcriptAudioRef} controls src={audioURL} style={{ width: '100%' }} />
                     {transcriptSegments.length > 0 && (
@@ -1030,16 +2292,19 @@ export default function AppShell({
                                 transcriptAudioRef.current.play()
                               }
                             }}
+                            title={seg.flagged ? `Needs review: ${seg.flagReason}` : 'Jump to timestamp'}
                             style={{
                               fontSize: '12px',
                               padding: '3px 8px',
                               borderRadius: '6px',
-                              border: '1px solid rgba(108, 92, 231, 0.35)',
-                              background: '#fff',
+                              border: seg.flagged ? '1px solid #d97706' : '1px solid rgba(108, 92, 231, 0.35)',
+                              background: seg.flagged ? '#fef3c7' : '#fff',
+                              color: seg.flagged ? '#92400e' : 'inherit',
+                              fontWeight: seg.flagged ? 600 : 400,
                               cursor: 'pointer',
                             }}
                           >
-                            {formatTimestamp(seg.start)}
+                            {seg.flagged ? `⚠️ ${formatTimestamp(seg.start)}` : formatTimestamp(seg.start)}
                           </button>
                         ))}
                       </div>
@@ -1060,6 +2325,36 @@ export default function AppShell({
                     <button className="text-link" onClick={() => setShowNotebookPicker(false)}>Cancel</button>
                   </div>
                 )}
+                {isEditingFromWorkflow && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '12px',
+                      padding: '10px 14px',
+                      marginBottom: '12px',
+                      borderRadius: '10px',
+                      background: '#eef2ff',
+                      border: '1px solid #c7d2fe',
+                    }}
+                  >
+                    <span style={{ fontSize: '13.5px', color: '#312e81', fontWeight: 500 }}>
+                      Reviewing transcript — edit any flagged lines, then click Finish to continue.
+                    </span>
+                    <button
+                      type="button"
+                      className="primary-button compact-button"
+                      onClick={() => {
+                        saveTranscript()
+                        setIsEditingFromWorkflow(false)
+                        setPostTranscribeStep('generate-prompt')
+                      }}
+                    >
+                      Finish & Continue →
+                    </button>
+                  </div>
+                )}
                 <input className="note-title-input" aria-label="Lecture title" value={lectureTitle} onChange={(event) => { setLectureTitle(event.target.value); setTranscriptDirty(true) }} />
                 <textarea className="note-transcript-area" aria-label="Editable transcript" value={transcript} onChange={(event) => { setTranscript(event.target.value); setTranscriptDirty(true) }} placeholder="Import a device recording or paste a transcript here." />
               </article>
@@ -1067,107 +2362,1022 @@ export default function AppShell({
           </div>
         )}
 
-        {section === 'Notes' && (
-          <div className="page-content focused-page notes-library">
-            <div className="notes-page-heading">
-              <div><p className="eyebrow">Your writing space</p><h1>Notes</h1><p className="lead">Keep class notes and edited transcripts together in notebooks.</p></div>
-              <div><button className="secondary-button" onClick={createWorkspaceFolder}><Icon name="folder" size={15} />New folder</button><button className="primary-button compact-button" onClick={createWorkspaceNotebook}><Icon name="plus" size={15} />New notebook</button></div>
-            </div>
-            {workspaceStatus && <p className="workspace-status" role="status">{workspaceStatus}</p>}
-            <div className="folder-filter" aria-label="Notebook folders">
-              <button className={selectedFolder === 'all' ? 'active' : ''} onClick={() => { setSelectedFolder('all'); setSelectedNotebook(undefined); setSelectedNote(undefined) }}>All notebooks</button>
-              {workspaceFolders.map((folder) => <button className={selectedFolder === folder.id ? 'active' : ''} key={folder.id} onClick={() => { setSelectedFolder(folder.id); setSelectedNotebook(undefined); setSelectedNote(undefined) }}><Icon name="folder" size={14} />{folder.name}</button>)}
-            </div>
+        {!postTranscribeStep && section === "Notes" && (() => {
+          const toggleTypeFilter = (type: "folders" | "notebooks" | "guides") => {
+            setNoteTypeFilters((prev) =>
+              prev.includes(type) ? prev.filter((t) => t !== type) : [...prev, type],
+            )
+          }
+          const toggleFolderFilter = (folderId: string) => {
+            setSelectedFolderIds((prev) =>
+              prev.includes(folderId) ? prev.filter((id) => id !== folderId) : [...prev, folderId],
+            )
+          }
+          const clearAllNoteFilters = () => {
+            setNoteTypeFilters([])
+            setSelectedFolderIds([])
+            setSelectedFolder("all")
+          }
 
-            {!activeWorkspaceNotebook ? (
-              <div className="workspace-notebook-grid">
-                {filteredWorkspaceNotebooks.map((notebook, index) => (
-                  <button className="workspace-notebook-card" key={notebook.id} onClick={() => { setSelectedNotebook(notebook.id); setSelectedNote(undefined) }}>
-                    <span className={`notebook-swatch swatch-${index % 4}`}><Icon name="book" size={24} /></span>
-                    <strong>{notebook.title}</strong>
-                    <small>{workspaceNotes.filter((note) => String(note.notebook) === String(notebook.id)).length} pages</small>
-                  </button>
-                ))}
-                <button className="workspace-notebook-card add-card" onClick={createWorkspaceNotebook}><Icon name="plus" size={22} /><strong>Create notebook</strong></button>
-              </div>
-            ) : (
-              <div className="notebook-detail">
-                <div className="notebook-detail-heading">
-                  <button className="back-button" onClick={() => { setSelectedNotebook(undefined); setSelectedNote(undefined) }}>Back to notebooks</button>
-                  <div><h2>{activeWorkspaceNotebook.title}</h2><span>{activeNotebookPages.length} pages</span></div>
-                  <label>Folder<select value={activeWorkspaceNotebook.folder ?? ''} onChange={(event) => void moveWorkspaceNotebook(activeWorkspaceNotebook, event.target.value)}><option value="">No folder</option>{workspaceFolders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}</select></label>
-                </div>
-                <div className="notebook-pages-layout">
-                  <aside>
-                    <button className="new-page-button" onClick={createWorkspaceNote}><Icon name="plus" size={14} />New page</button>
-                    {activeNotebookPages.length === 0 && <p className="empty-note">This notebook has no pages yet.</p>}
-                    {activeNotebookPages.map((note) => <button className={selectedNote === note.id ? 'active' : ''} key={note.id} onClick={() => openWorkspaceNote(note)}><strong>{note.title}</strong><small>{note.source === 'transcript' ? 'From transcript' : 'Written note'}</small></button>)}
-                  </aside>
-                  <article className="page-editor">
-                    {selectedNote ? (
-                      <>
-                        <div className="page-editor-tools"><span>{workspaceStatus === 'Saved' ? 'Saved' : 'Notebook page'}</span><button onClick={saveWorkspaceNote}>Save page</button></div>
-                        <input aria-label="Page title" value={noteTitle} onChange={(event) => setNoteTitle(event.target.value)} placeholder="Page title" />
-                        <textarea aria-label="Page content" value={noteContent} onChange={(event) => setNoteContent(event.target.value)} placeholder="Start taking notes…" />
-                      </>
-                    ) : (
-                      <div className="page-empty-state"><Icon name="note" size={28} /><h3>Select a page</h3><p>Choose a page from this notebook or create a new one.</p></div>
-                    )}
-                  </article>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
+          const hasTypeFilter = noteTypeFilters.length > 0
+          const hasFolderFilter = selectedFolderIds.length > 0
+          const showFolders = !hasTypeFilter || noteTypeFilters.includes("folders")
+          const showNotebooks = !hasTypeFilter || noteTypeFilters.includes("notebooks")
+          const showGuides = !hasTypeFilter || noteTypeFilters.includes("guides")
 
-        {section === 'Library' && (
-          <div className="page-content focused-page">
-            <p className="eyebrow">Your library</p>
-            <h1>Everything, in one place</h1>
-            <div className="filter-row">
-              {(['All files', 'Slides', 'Recordings', 'Documents'] as const).map((filter) => (
-                <button className={libraryFilter === filter ? 'selected' : ''} key={filter} onClick={() => setLibraryFilter(filter)}>{filter}</button>
-              ))}
-            </div>
-            <div className="file-table">
-              {filteredLibraryDocuments.map((document, index) => (
+          const visibleFolders = showFolders
+            ? workspaceFolders.filter((f) =>
+                !hasFolderFilter
+                  ? !folderParents[String(f.id)]
+                  : selectedFolderIds.includes(String(folderParents[String(f.id)] || "")),
+              )
+            : []
+          const visibleNotebooks = showNotebooks
+            ? workspaceNotebooks.filter((nb) =>
+                !hasFolderFilter || selectedFolderIds.includes(String(nb.folder ?? "")),
+              )
+            : []
+          const visibleGuides = showGuides
+            ? savedAestheticNotes.filter((sn) => {
+                if (!hasFolderFilter) return true
+                const nb = workspaceNotebooks.find((n) => String(n.id) === String(sn.notebookId))
+                return nb ? selectedFolderIds.includes(String(nb.folder ?? "")) : false
+              })
+            : []
+
+          const pillStyle = (active: boolean): React.CSSProperties => ({
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "6px",
+            padding: "7px 14px",
+            borderRadius: "999px",
+            fontSize: "13px",
+            fontWeight: 600,
+            cursor: "pointer",
+            transition: "all 0.15s ease",
+            border: active ? "1px solid #312e81" : "1px solid #cbd5e1",
+            background: active ? "#312e81" : "#ffffff",
+            color: active ? "#ffffff" : "#334155",
+            boxShadow: active ? "0 2px 8px rgba(49, 46, 129, 0.25)" : "none",
+          })
+
+          return (
+            <div className="page-content focused-page notes-library">
+              {!editingAestheticNote && !activeViewedNoteId && !activeWorkspaceNotebook && (
+                <div className="notes-page-heading">
+                  <div>
+                    <p className="eyebrow">Your writing space</p>
+                    <h1>Notes</h1>
+                    <p className="lead">All your folders, notebooks, and study guides in one place—toggle pills to filter.</p>
+                  </div>
+                  <div>
+                    <button className="secondary-button" onClick={createWorkspaceFolder}>
+                      <Icon name="folder" size={15} />New folder
+                    </button>
+                    <button className="primary-button compact-button" onClick={createWorkspaceNotebook}>
+                      <Icon name="plus" size={15} />New notebook
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {workspaceStatus && <p className="workspace-status" role="status">{workspaceStatus}</p>}
+
+              {/* GoodNotes-style multi-select toggle filter bar */}
+              {!editingAestheticNote && !activeViewedNoteId && !activeWorkspaceNotebook && (
                 <div
-                  className="library-row"
-                  key={document.id}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => setOpenLibraryDocument(document)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault()
-                      setOpenLibraryDocument(document)
-                    }
+                  role="group"
+                  aria-label="Filter notes, notebooks, and folders"
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "8px",
+                    flexWrap: "wrap",
+                    marginBottom: "22px",
                   }}
                 >
-                  <span className={`file-type type-${index % 4}`}>{document.type}</span>
-                  <div><strong>{document.name}</strong><small>{document.location} · {document.details}</small></div>
-                  <details className="library-menu" onClick={(event) => event.stopPropagation()}>
-                    <summary aria-label={`Actions for ${document.name}`}>•••</summary>
-                    <div>
-                      <button onClick={() => editLibraryDocument(document)}>Edit</button>
-                      <button onClick={() => moveLibraryDocument(document)}>Move</button>
-                      <button onClick={() => duplicateLibraryDocument(document)}>Duplicate</button>
-                      <button className="delete-action" onClick={() => deleteLibraryDocument(document)}>Delete</button>
-                    </div>
-                  </details>
+                  <button
+                    type="button"
+                    aria-pressed={noteTypeFilters.includes("folders")}
+                    onClick={() => toggleTypeFilter("folders")}
+                    style={pillStyle(noteTypeFilters.includes("folders"))}
+                  >
+                    <Icon name="folder" size={14} />
+                    Folders ({workspaceFolders.length})
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={noteTypeFilters.includes("notebooks")}
+                    onClick={() => toggleTypeFilter("notebooks")}
+                    style={pillStyle(noteTypeFilters.includes("notebooks"))}
+                  >
+                    <Icon name="book" size={14} />
+                    Notebooks ({workspaceNotebooks.length})
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={noteTypeFilters.includes("guides")}
+                    onClick={() => toggleTypeFilter("guides")}
+                    style={pillStyle(noteTypeFilters.includes("guides"))}
+                  >
+                    ✨ Study Guides ({savedAestheticNotes.length})
+                  </button>
+
+                  {workspaceFolders.length > 0 && (
+                    <span style={{ width: "1px", height: "20px", background: "#cbd5e1", margin: "0 4px" }} />
+                  )}
+
+                  {workspaceFolders.map((folder) => {
+                    const active = selectedFolderIds.includes(String(folder.id))
+                    return (
+                      <button
+                        key={folder.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => toggleFolderFilter(String(folder.id))}
+                        style={pillStyle(active)}
+                      >
+                        📁 {folder.name}
+                      </button>
+                    )
+                  })}
+
+                  {(hasTypeFilter || hasFolderFilter) && (
+                    <button
+                      type="button"
+                      className="text-link"
+                      onClick={clearAllNoteFilters}
+                      style={{ marginLeft: "6px", fontSize: "13px" }}
+                    >
+                      Clear filters
+                    </button>
+                  )}
                 </div>
-              ))}
-              {filteredLibraryDocuments.length === 0 && <p className="library-empty">No documents match this filter.</p>}
+              )}
+
+              {/* Dedicated Page 1A: Full Google Docs Editor */}
+              {editingAestheticNote && (
+                <GoogleDocsEditor
+                  note={editingAestheticNote}
+                  onSaveNote={(updated) => {
+                    setEditingAestheticNote(updated)
+                    persistAestheticNotes(savedAestheticNotes.map((n) => (n.id === updated.id ? updated : n)))
+                  }}
+                  onClose={() => {
+                    if (!activeWorkspaceNotebook) setActiveViewedNoteId(editingAestheticNote.id)
+                    setEditingAestheticNote(null)
+                  }}
+                />
+              )}
+
+              {/* Dedicated Page 1B: Read-Only Aesthetic Study Guide Viewer */}
+              {!editingAestheticNote && activeViewedNoteId && (() => {
+                const found = savedAestheticNotes.find((n) => n.id === activeViewedNoteId)
+                if (!found) return null
+                return (
+                  <div style={{ marginBottom: "24px" }}>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        marginBottom: "10px",
+                      }}
+                    >
+                      <button
+                        type="button"
+                        aria-label="Back to Notes"
+                        title="Back to Notes"
+                        onClick={() => {
+                          setActiveViewedNoteId(null)
+                          setEditingAestheticNote(null)
+                        }}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          width: "34px",
+                          height: "34px",
+                          borderRadius: "999px",
+                          border: "1px solid #cbd5e1",
+                          background: "#ffffff",
+                          color: "#334155",
+                          fontSize: "16px",
+                          fontWeight: 600,
+                          cursor: "pointer",
+                          boxShadow: "0 1px 2px rgba(15, 23, 42, 0.06)",
+                        }}
+                      >
+                        ←
+                      </button>
+                      <details className="transcript-menu">
+                        <summary aria-label="Study guide actions">•••</summary>
+                        <div>
+                          <button type="button" onClick={() => { setUndoStack([]); setRedoStack([]); setEditingAestheticNote(found); }}>Edit</button>
+                          <button type="button" onClick={() => renameAestheticNote(found.id)}>Rename</button>
+                          <button type="button" onClick={() => moveAestheticNote(found)}>Move to notebook</button>
+                          <button type="button" className="delete-action" onClick={() => deleteAestheticNote(found)}>Delete</button>
+                        </div>
+                      </details>
+                    </div>
+                    <AestheticNoteView note={found} onOpenSlide={openSlideInLibrary} />
+                  </div>
+                )
+              })()}
+
+              {/* Unified GoodNotes Grid: Folders + Notebooks + Study Guides */}
+              {!editingAestheticNote && !activeViewedNoteId && !activeWorkspaceNotebook && (
+                <div className="workspace-notebook-grid">
+                  {/* 1. Folder Cards (supports nested sub-folders + 3-dot menu) */}
+                  {visibleFolders.map((folder) => {
+                    const nbCount = workspaceNotebooks.filter((nb) => String(nb.folder ?? "") === String(folder.id)).length
+                    const subFolderCount = Object.values(folderParents).filter((pId) => pId === String(folder.id)).length
+                    const parentId = folderParents[String(folder.id)]
+                    const parentFolder = parentId ? workspaceFolders.find((f) => String(f.id) === parentId) : undefined
+                    return (
+                      <div
+                        className="workspace-notebook-card"
+                        key={"folder-" + folder.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setSelectedFolderIds([String(folder.id)])}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault()
+                            setSelectedFolderIds([String(folder.id)])
+                          }
+                        }}
+                        style={{ position: "relative", textAlign: "left", justifyContent: "space-between", background: "#f8fafc" }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", width: "100%" }}>
+                          <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: "42px", height: "42px", borderRadius: "12px", background: itemStyles[`folder:${folder.id}`]?.color || "#e0e7ff", color: "#3730a3", fontSize: "20px" }}>
+                            {itemStyles[`folder:${folder.id}`]?.icon || <Icon name="folder" size={22} />}
+                          </span>
+                          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                            <span style={{ fontSize: "11px", fontWeight: 700, color: "#3730a3", background: "#e0e7ff", padding: "2px 8px", borderRadius: "999px" }}>
+                              Folder
+                            </span>
+                            <details className="transcript-menu" onClick={(e) => e.stopPropagation()}>
+                              <summary aria-label={`Actions for ${folder.name}`}>•••</summary>
+                              <div>
+                                <button type="button" onClick={() => setSelectedFolderIds([String(folder.id)])}>Open</button>
+                                <button type="button" onClick={() => renameWorkspaceFolder(folder)}>Rename</button>
+                                <button type="button" onClick={() => setIconPickerTarget({ key: `folder:${folder.id}`, title: folder.name })}>Icon & color</button>
+                                <button type="button" onClick={() => moveWorkspaceFolder(folder)}>Move to folder</button>
+                                <button type="button" className="delete-action" onClick={() => deleteWorkspaceFolder(folder)}>Delete</button>
+                              </div>
+                            </details>
+                          </div>
+                        </div>
+                        <div>
+                          <strong style={{ display: "block", fontSize: "15px", marginTop: "8px" }}>{folder.name}</strong>
+                          <small style={{ color: "#64748b" }}>
+                            {nbCount} {nbCount === 1 ? "notebook" : "notebooks"}
+                            {subFolderCount > 0 ? ` · ${subFolderCount} ${subFolderCount === 1 ? "folder" : "folders"}` : ""}
+                            {parentFolder ? ` · inside 📁 ${parentFolder.name}` : ""}
+                          </small>
+                        </div>
+                      </div>
+                    )
+                  })}
+
+                  {/* 2. Notebook Cards */}
+                  {visibleNotebooks.map((notebook, index) => {
+                    const parentFolder = workspaceFolders.find((f) => String(f.id) === String(notebook.folder ?? ""))
+                    return (
+                      <div
+                        className="workspace-notebook-card"
+                        key={"nb-" + notebook.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => { setSelectedNotebook(notebook.id); setSelectedNote(undefined) }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault()
+                            setSelectedNotebook(notebook.id)
+                            setSelectedNote(undefined)
+                          }
+                        }}
+                        style={{ position: "relative" }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", width: "100%" }}>
+                          <span className={`notebook-swatch swatch-${index % 4}`}><Icon name="book" size={24} /></span>
+                          <details className="transcript-menu" onClick={(e) => e.stopPropagation()}>
+                            <summary aria-label={`Actions for ${notebook.title}`}>•••</summary>
+                            <div>
+                              <button type="button" onClick={() => { setSelectedNotebook(notebook.id); setSelectedNote(undefined) }}>Open</button>
+                              <button type="button" onClick={() => renameWorkspaceNotebook(notebook)}>Rename</button>
+                              <button type="button" onClick={() => setIconPickerTarget({ key: `notebook:${notebook.id}`, title: notebook.title })}>Icon & color</button>
+                              <button type="button" onClick={() => promptMoveWorkspaceNotebook(notebook)}>Move to folder</button>
+                              <button type="button" className="delete-action" onClick={() => deleteWorkspaceNotebook(notebook)}>Delete</button>
+                            </div>
+                          </details>
+                        </div>
+                        <strong>{notebook.title}</strong>
+                        <small>
+                          {workspaceNotes.filter((note) => String(note.notebook) === String(notebook.id)).length + savedAestheticNotes.filter((sn) => String(sn.notebookId ?? "") === String(notebook.id)).length} items
+                          {parentFolder ? ` · 📁 ${parentFolder.name}` : ""}
+                        </small>
+                      </div>
+                    )
+                  })}
+
+                  {/* 3. Aesthetic Study Guide Cards */}
+                  {visibleGuides.map((sn) => {
+                    const nb = workspaceNotebooks.find((n) => String(n.id) === String(sn.notebookId))
+                    return (
+                      <div
+                        key={"guide-" + sn.id}
+                        className="workspace-notebook-card"
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setActiveViewedNoteId(sn.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault()
+                            setActiveViewedNoteId(sn.id)
+                          }
+                        }}
+                        style={{ position: "relative", textAlign: "left", justifyContent: "space-between" }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px", width: "100%" }}>
+                          <span style={{ fontSize: "11px", fontWeight: 700, color: "#4f46e5", background: "#eef2ff", padding: "2px 8px", borderRadius: "999px" }}>
+                            ✨ Study Guide
+                          </span>
+                          <details className="transcript-menu" onClick={(e) => e.stopPropagation()}>
+                            <summary aria-label={`Actions for ${sn.title}`}>•••</summary>
+                            <div>
+                              <button type="button" onClick={() => { setActiveViewedNoteId(sn.id); setEditingAestheticNote(sn) }}>Edit</button>
+                              <button type="button" onClick={() => renameAestheticNote(sn.id)}>Rename</button>
+                              <button type="button" onClick={() => moveAestheticNote(sn)}>Move</button>
+                              <button type="button" className="delete-action" onClick={() => deleteAestheticNote(sn)}>Delete</button>
+                            </div>
+                          </details>
+                        </div>
+                        <div>
+                          <strong style={{ display: "block", fontSize: "14px", lineHeight: 1.35, marginTop: "8px" }}>{sn.title}</strong>
+                          <small style={{ color: "#64748b", display: "block", marginTop: "4px" }}>
+                            {sn.date} · {nb ? nb.title : "Unfiled"}
+                          </small>
+                        </div>
+                      </div>
+                    )
+                  })}
+
+                  {/* Create Notebook Quick Card */}
+                  <button className="workspace-notebook-card add-card" onClick={createWorkspaceNotebook}>
+                    <Icon name="plus" size={22} />
+                    <strong>Create notebook</strong>
+                  </button>
+                </div>
+              )}
+
+              {/* Dedicated Page 2: Horizontal Page-Turning Notebook (Swipe + Bottom Floating Bar) */}
+              {!editingAestheticNote && !activeViewedNoteId && activeWorkspaceNotebook && (() => {
+                const notebookGuides = savedAestheticNotes.filter(
+                  (sn) => String(sn.notebookId ?? "") === String(activeWorkspaceNotebook.id),
+                )
+                type BookPageItem =
+                  | { kind: "guide"; guide: AestheticNote }
+                  | { kind: "note"; note: WorkspaceNote }
+
+                const allBookPages: BookPageItem[] = [
+                  ...notebookGuides.map((guide) => ({ kind: "guide" as const, guide })),
+                  ...activeNotebookPages.map((note) => ({ kind: "note" as const, note })),
+                ]
+
+                const safeIdx = allBookPages.length === 0 ? 0 : Math.min(notebookPageIndex, allBookPages.length - 1)
+                const currentBookPage = allBookPages[safeIdx]
+
+                const goToPage = (nextIdx: number) => {
+                  if (nextIdx < 0 || nextIdx >= allBookPages.length) return
+                  setNotebookPageIndex(nextIdx)
+                  const target = allBookPages[nextIdx]
+                  if (target?.kind === "note") {
+                    openWorkspaceNote(target.note)
+                  }
+                }
+
+                return (
+                  <div
+                    className="notebook-detail"
+                    onPointerDown={(e) => {
+                      if ((e.target as HTMLElement).isContentEditable) return
+                      swipeStartXRef.current = e.clientX
+                    }}
+                    onPointerUp={(e) => {
+                      if (swipeStartXRef.current === null) return
+                      const deltaX = e.clientX - swipeStartXRef.current
+                      swipeStartXRef.current = null
+                      if (Math.abs(deltaX) > 65) {
+                        if (deltaX < 0 && safeIdx < allBookPages.length - 1) goToPage(safeIdx + 1)
+                        if (deltaX > 0 && safeIdx > 0) goToPage(safeIdx - 1)
+                      }
+                    }}
+                    style={{ position: "relative", paddingBottom: "76px", userSelect: "auto" }}
+                  >
+                    {/* Sleek Single-Row Notebook Toolbar */}
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: "12px",
+                        padding: "8px 12px",
+                        marginBottom: "16px",
+                        borderRadius: "12px",
+                        background: "#ffffff",
+                        border: "1px solid #e2e8f0",
+                        boxShadow: "0 1px 3px rgba(15, 23, 42, 0.04)",
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0 }}>
+                        <button
+                          type="button"
+                          aria-label="Back to all notes"
+                          title="Back to all notes"
+                          onClick={() => {
+                            setSelectedNotebook(undefined)
+                            setSelectedNote(undefined)
+                            setEditingAestheticNote(null)
+                            setNotebookPageIndex(0)
+                          }}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            width: "32px",
+                            height: "32px",
+                            borderRadius: "8px",
+                            border: "1px solid #e2e8f0",
+                            background: "#f8fafc",
+                            color: "#334155",
+                            fontSize: "15px",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                            flexShrink: 0,
+                          }}
+                        >
+                          ←
+                        </button>
+                        <div style={{ display: "flex", alignItems: "baseline", gap: "8px", minWidth: 0 }}>
+                          <h2 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                            {activeWorkspaceNotebook.title}
+                          </h2>
+                          <span style={{ fontSize: "12px", color: "#64748b", whiteSpace: "nowrap" }}>
+                            {allBookPages.length} {allBookPages.length === 1 ? "page" : "pages"}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
+                        {currentBookPage?.kind === "guide" && (
+                          <button
+                            type="button"
+                            onClick={() => { setUndoStack([]); setRedoStack([]); setEditingAestheticNote(currentBookPage.guide); }}
+                            style={{
+                              padding: "6px 11px",
+                              borderRadius: "8px",
+                              border: "1px solid #cbd5e1",
+                              background: "#ffffff",
+                              color: "#1e293b",
+                              fontSize: "12.5px",
+                              fontWeight: 600,
+                              cursor: "pointer",
+                            }}
+                          >
+                            ✏️ Edit Page
+                          </button>
+                        )}
+                        
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await createWorkspaceNote()
+                            setNotebookPageIndex(allBookPages.length)
+                          }}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "5px",
+                            padding: "6px 12px",
+                            borderRadius: "8px",
+                            border: "none",
+                            background: "#4f46e5",
+                            color: "#ffffff",
+                            fontSize: "12.5px",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                          }}
+                        >
+                          <Icon name="plus" size={13} /> Page
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Active Page Canvas */}
+                    {allBookPages.length === 0 ? (
+                      <div
+                        style={{
+                          background: "#fdfcf8",
+                          border: "1px dashed #cbd5e1",
+                          borderRadius: "16px",
+                          padding: "48px 24px",
+                          textAlign: "center",
+                        }}
+                      >
+                        <Icon name="book" size={32} />
+                        <h3 style={{ marginTop: "10px" }}>This notebook is empty</h3>
+                        <p style={{ color: "#64748b", maxWidth: "420px", margin: "6px auto 16px" }}>
+                          Add a blank lined page or move any Study Guide into {activeWorkspaceNotebook.title} to flip through it here.
+                        </p>
+                        <button type="button" className="primary-button compact-button" onClick={createWorkspaceNote}>
+                          <Icon name="plus" size={14} /> Create First Page
+                        </button>
+                      </div>
+                    ) : currentBookPage?.kind === "guide" ? (
+                      <div>
+
+                        <AestheticNoteView
+                          note={
+                            editingAestheticNote?.id === currentBookPage.guide.id
+                              ? editingAestheticNote
+                              : currentBookPage.guide
+                          }
+                          onOpenSlide={openSlideInLibrary}
+                          editable={editingAestheticNote?.id === currentBookPage.guide.id}
+                          onChange={(updated) => {
+                            setEditingAestheticNote(updated)
+                            persistAestheticNotes(savedAestheticNotes.map((n) => (n.id === updated.id ? updated : n)))
+                          }}
+                          onDoneEditing={() => setEditingAestheticNote(null)}
+                        />
+                      </div>
+                    ) : currentBookPage?.kind === "note" ? (
+                      <article
+                        style={{
+                          backgroundColor: notebookPaperStyle === "cream" ? "#fdf8ee" : notebookPaperStyle === "ruled" ? "#fdfcf8" : "#ffffff",
+                          backgroundImage:
+                            notebookPaperStyle === "blank" || notebookPaperStyle === "cream"
+                              ? "none"
+                              : notebookPaperStyle === "dotted"
+                                ? "radial-gradient(#cbd5e1 1.25px, transparent 1.25px)"
+                                : notebookPaperStyle === "grid"
+                                  ? "linear-gradient(to right, rgba(148, 163, 184, 0.2) 1px, transparent 1px), linear-gradient(to bottom, rgba(148, 163, 184, 0.2) 1px, transparent 1px)"
+                                  : "repeating-linear-gradient(to bottom, transparent 0px, transparent 31px, rgba(148, 163, 184, 0.25) 32px)",
+                          backgroundSize: notebookPaperStyle === "dotted" ? "20px 20px" : notebookPaperStyle === "grid" ? "22px 22px" : undefined,
+                          border: "1px solid #cbd5e1",
+                          borderRadius: "16px",
+                          padding: "26px 30px",
+                          boxShadow: "0 10px 28px rgba(15, 23, 42, 0.06)",
+                          maxWidth: notebookPageSize === "a4" ? "794px" : notebookPageSize === "letter" ? "816px" : "920px",
+                          margin: "0 auto",
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px" }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                            <span style={{ fontSize: "12px", fontWeight: 700, color: "#4f46e5", background: "#eef2ff", padding: "3px 10px", borderRadius: "999px" }}>
+                              Page {safeIdx + 1} · {workspaceStatus === "Saved" ? "Saved" : "Ready"}
+                            </span>
+                            <select
+                              aria-label="Paper style"
+                              value={notebookPaperStyle}
+                              onChange={(e) => setNotebookPaperStyle(e.target.value as any)}
+                              style={{ padding: "4px 8px", borderRadius: "8px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#fff" }}
+                            >
+                              <option value="blank">Blank White</option>
+                              <option value="ruled">College Ruled</option>
+                              <option value="dotted">Dotted Grid</option>
+                              <option value="grid">Square Grid</option>
+                              <option value="cream">Warm Cream</option>
+                            </select>
+                            <select
+                              aria-label="Page size"
+                              value={notebookPageSize}
+                              onChange={(e) => setNotebookPageSize(e.target.value as any)}
+                              style={{ padding: "4px 8px", borderRadius: "8px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#fff" }}
+                            >
+                              <option value="a4">A4</option>
+                              <option value="letter">US Letter</option>
+                              <option value="wide">Full Canvas</option>
+                            </select>
+                          </div>
+                          <button type="button" className="primary-button compact-button" onClick={saveWorkspaceNote}>
+                            Save Page
+                          </button>
+                        </div>
+                        <input
+                          aria-label="Page title"
+                          value={selectedNote === currentBookPage.note.id ? noteTitle : currentBookPage.note.title}
+                          onFocus={() => {
+                            if (selectedNote !== currentBookPage.note.id) openWorkspaceNote(currentBookPage.note)
+                          }}
+                          onChange={(event) => {
+                            if (selectedNote !== currentBookPage.note.id) openWorkspaceNote(currentBookPage.note)
+                            setNoteTitle(event.target.value)
+                          }}
+                          placeholder="Page title"
+                          style={{
+                            width: "100%",
+                            fontSize: "22px",
+                            fontWeight: 800,
+                            border: "none",
+                            borderBottom: "2px solid #cbd5e1",
+                            background: "transparent",
+                            padding: "6px 0",
+                            marginBottom: "14px",
+                            color: "#0f172a",
+                          }}
+                        />
+                        <textarea
+                          aria-label="Page content"
+                          rows={14}
+                          value={selectedNote === currentBookPage.note.id ? noteContent : (currentBookPage.note.plainText || "")}
+                          onFocus={() => {
+                            if (selectedNote !== currentBookPage.note.id) openWorkspaceNote(currentBookPage.note)
+                          }}
+                          onChange={(event) => {
+                            if (selectedNote !== currentBookPage.note.id) openWorkspaceNote(currentBookPage.note)
+                            setNoteContent(event.target.value)
+                          }}
+                          placeholder="Write your class notes on this page…"
+                          style={{
+                            width: "100%",
+                            border: "none",
+                            background: "transparent",
+                            fontSize: "15px",
+                            lineHeight: "32px",
+                            resize: "vertical",
+                            color: "#1e293b",
+                            outline: "none",
+                          }}
+                        />
+                      </article>
+                    ) : null}
+
+                    {/* Bottom-Centered Floating Page-Turner Bar */}
+                    {allBookPages.length > 0 && (
+                      <div
+                        style={{
+                          position: "fixed",
+                          bottom: "22px",
+                          left: "50%",
+                          transform: "translateX(-50%)",
+                          zIndex: 30,
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "12px",
+                          padding: "8px 16px",
+                          borderRadius: "999px",
+                          background: "rgba(15, 23, 42, 0.92)",
+                          color: "#ffffff",
+                          backdropFilter: "blur(8px)",
+                          boxShadow: "0 10px 28px rgba(15, 23, 42, 0.28)",
+                        }}
+                      >
+                        <button
+                          type="button"
+                          disabled={safeIdx === 0}
+                          onClick={() => goToPage(safeIdx - 1)}
+                          aria-label="Previous page"
+                          style={{
+                            padding: "5px 12px",
+                            borderRadius: "999px",
+                            border: "1px solid rgba(255,255,255,0.2)",
+                            background: safeIdx === 0 ? "transparent" : "rgba(255,255,255,0.12)",
+                            color: safeIdx === 0 ? "#64748b" : "#ffffff",
+                            fontSize: "13px",
+                            fontWeight: 600,
+                            cursor: safeIdx === 0 ? "not-allowed" : "pointer",
+                          }}
+                        >
+                          ← Prev
+                        </button>
+
+                        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                          {allBookPages.map((pg, idx) => (
+                            <button
+                              key={idx}
+                              type="button"
+                              onClick={() => goToPage(idx)}
+                              title={pg.kind === "guide" ? pg.guide.title : pg.note.title}
+                              style={{
+                                width: idx === safeIdx ? "20px" : "8px",
+                                height: "8px",
+                                borderRadius: "999px",
+                                border: "none",
+                                background: idx === safeIdx ? "#818cf8" : "rgba(255,255,255,0.35)",
+                                transition: "all 0.15s ease",
+                                cursor: "pointer",
+                              }}
+                            />
+                          ))}
+                        </div>
+
+                        <span style={{ fontSize: "12.5px", fontWeight: 600, color: "#e2e8f0", minWidth: "74px", textAlign: "center" }}>
+                          Page {safeIdx + 1} of {allBookPages.length}
+                        </span>
+
+                        <button
+                          type="button"
+                          disabled={safeIdx >= allBookPages.length - 1}
+                          onClick={() => goToPage(safeIdx + 1)}
+                          aria-label="Next page"
+                          style={{
+                            padding: "5px 12px",
+                            borderRadius: "999px",
+                            border: "1px solid rgba(255,255,255,0.2)",
+                            background: safeIdx >= allBookPages.length - 1 ? "transparent" : "rgba(255,255,255,0.12)",
+                            color: safeIdx >= allBookPages.length - 1 ? "#64748b" : "#ffffff",
+                            fontSize: "13px",
+                            fontWeight: 600,
+                            cursor: safeIdx >= allBookPages.length - 1 ? "not-allowed" : "pointer",
+                          }}
+                        >
+                          Next →
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )
+              })()}
             </div>
+          )
+        })()}
+
+        {!postTranscribeStep && section === 'Library' && (
+          <div className="page-content focused-page">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: '16px', marginBottom: '18px' }}>
+              <div>
+                <p className="eyebrow">Your library</p>
+                <h1 style={{ marginBottom: '4px' }}>Everything, in one place</h1>
+                <p className="lead" style={{ margin: 0 }}>Recordings, slides, and documents linked across your transcripts and notes.</p>
+              </div>
+              <label className="primary-button compact-button" style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                <Icon name="upload" size={16} />
+                Upload to Library
+                <input
+                  type="file"
+                  multiple
+                  accept=".pdf,.ppt,.pptx,.doc,.docx,.txt,.md,.mp3,.wav,.m4a,.webm,.mp4,image/*"
+                  style={{ display: 'none' }}
+                  onChange={(e) => {
+                    const files = Array.from(e.target.files || [])
+                    if (files.length === 0) return
+                    const forced =
+                      libraryFilter === 'Slides' || libraryFilter === 'Recordings' || libraryFilter === 'Documents'
+                        ? libraryFilter
+                        : undefined
+                    registerFilesInLibrary(files, { forceCategory: forced })
+                  }}
+                />
+              </label>
+            </div>
+
+            <div className="filter-row">
+              {(['All files', 'Recordings', 'Slides', 'Documents'] as const).map((filter) => (
+                <button className={libraryFilter === filter ? 'selected' : ''} key={filter} onClick={() => setLibraryFilter(filter)}>
+                  {filter}
+                </button>
+              ))}
+            </div>
+
+            <div className="file-table">
+              {filteredLibraryDocuments.map((document, index) => {
+                const linkedTranscript = document.linkedTranscriptId
+                  ? savedLectures.find((l) => l.id === document.linkedTranscriptId)
+                  : undefined
+                const linkedNotes = savedAestheticNotes.filter(
+                  (n) =>
+                    (document.linkedNoteIds || []).includes(n.id) ||
+                    n.attachedSlides.some((s) => s.toLowerCase() === document.name.toLowerCase()),
+                )
+
+                return (
+                  <div
+                    className="library-row"
+                    key={document.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setOpenLibraryDocument(document)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault()
+                        setOpenLibraryDocument(document)
+                      }
+                    }}
+                    style={{ alignItems: 'center', gap: '14px' }}
+                  >
+                    <span className={`file-type type-${index % 4}`}>{document.type}</span>
+                    <div style={{ flex: 1 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <strong>{document.name}</strong>
+                        <span
+                          style={{
+                            fontSize: '11px',
+                            padding: '2px 8px',
+                            borderRadius: '999px',
+                            background: '#f1f5f9',
+                            color: '#475569',
+                            fontWeight: 600,
+                          }}
+                        >
+                          {document.category}
+                        </span>
+                      </div>
+                      <small style={{ display: 'block', marginTop: '2px' }}>
+                        {document.uploadedAt ? `Uploaded ${document.uploadedAt}` : document.location} · {document.details}
+                      </small>
+                      {(linkedTranscript || linkedNotes.length > 0) && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginTop: '6px' }}
+                        >
+                          <span style={{ fontSize: '11.5px', color: '#64748b', fontWeight: 600 }}>Linked to:</span>
+                          {linkedTranscript && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                loadLecture(linkedTranscript)
+                                setSection('Transcripts')
+                              }}
+                              style={{
+                                fontSize: '11.5px',
+                                padding: '2px 8px',
+                                borderRadius: '6px',
+                                border: '1px solid #cbd5e1',
+                                background: '#ffffff',
+                                color: '#1e293b',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              📝 Transcript: {linkedTranscript.title}
+                            </button>
+                          )}
+                          {linkedNotes.map((ln) => (
+                            <button
+                              key={ln.id}
+                              type="button"
+                              onClick={() => {
+                                setActiveViewedNoteId(ln.id)
+                                setSection('Notes')
+                              }}
+                              style={{
+                                fontSize: '11.5px',
+                                padding: '2px 8px',
+                                borderRadius: '6px',
+                                border: '1px solid #c7d2fe',
+                                background: '#eef2ff',
+                                color: '#4338ca',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              ✨ Study Guide: {ln.title}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <div onClick={(e) => e.stopPropagation()} style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <button
+                        type="button"
+                        className="text-link"
+                        onClick={() => editLibraryDocument(document)}
+                        style={{ fontSize: '12.5px' }}
+                      >
+                        Rename
+                      </button>
+                      <button
+                        type="button"
+                        className="text-link"
+                        onClick={() => deleteLibraryDocument(document)}
+                        style={{ fontSize: '12.5px', color: '#dc2626' }}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+              {filteredLibraryDocuments.length === 0 && (
+                <p className="library-empty">
+                  No files in {libraryFilter === 'All files' ? 'your Library' : libraryFilter} yet. Recordings, slides, and uploaded documents appear here automatically.
+                </p>
+              )}
+            </div>
+
+            {/* Slide / Audio / Document Live Preview Modal */}
             {openLibraryDocument && (
               <div className="library-preview-overlay" role="presentation" onClick={() => setOpenLibraryDocument(undefined)}>
-                <article className="library-preview" role="dialog" aria-modal="true" aria-labelledby="library-preview-title" onClick={(event) => event.stopPropagation()}>
-                  <header>
-                    <div><span className="file-type">{openLibraryDocument.type}</span><div><h2 id="library-preview-title">{openLibraryDocument.name}</h2><p>{openLibraryDocument.location} · {openLibraryDocument.details}</p></div></div>
-                    <button aria-label="Close document" onClick={() => setOpenLibraryDocument(undefined)}>Close</button>
+                <article
+                  className="library-preview"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-labelledby="library-preview-title"
+                  onClick={(event) => event.stopPropagation()}
+                  style={{ width: 'min(860px, 92vw)', maxHeight: '88vh', display: 'flex', flexDirection: 'column' }}
+                >
+                  <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+                    <div>
+                      <span className="file-type">{openLibraryDocument.type}</span>
+                      <div>
+                        <h2 id="library-preview-title">{openLibraryDocument.name}</h2>
+                        <p>
+                          {openLibraryDocument.category} ·{' '}
+                          {openLibraryDocument.uploadedAt ? `Uploaded ${openLibraryDocument.uploadedAt}` : openLibraryDocument.location} ·{' '}
+                          {openLibraryDocument.details}
+                        </p>
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <button type="button" className="secondary-button" onClick={() => editLibraryDocument(openLibraryDocument)}>
+                        Rename
+                      </button>
+                      <button type="button" aria-label="Close document" onClick={() => setOpenLibraryDocument(undefined)}>
+                        Close
+                      </button>
+                    </div>
                   </header>
-                  <div className="library-preview-content">
-                    {openLibraryDocument.type === 'AUD' ? <><Icon name="play" size={34} /><strong>Audio recording</strong><span>Playback preview for {openLibraryDocument.name}</span></> : <><Icon name="note" size={34} /><strong>{openLibraryDocument.type} document</strong><span>Previewing {openLibraryDocument.name}</span></>}
+                  <div className="library-preview-content" style={{ overflowY: 'auto', minHeight: '280px' }}>
+                    {openLibraryDocument.type === 'AUD' && openLibraryDocument.previewUrl ? (
+                      <div style={{ width: '100%', padding: '20px', textAlign: 'center' }}>
+                        <Icon name="play" size={34} />
+                        <strong style={{ display: 'block', margin: '8px 0 12px' }}>{openLibraryDocument.name}</strong>
+                        <audio controls src={openLibraryDocument.previewUrl} style={{ width: '100%' }} />
+                      </div>
+                    ) : openLibraryDocument.previewUrl &&
+                      (openLibraryDocument.mimeType?.startsWith('image/') ||
+                        /\.(png|jpg|jpeg|webp|gif)$/i.test(openLibraryDocument.name)) ? (
+                      <img
+                        src={openLibraryDocument.previewUrl}
+                        alt={openLibraryDocument.name}
+                        style={{ maxWidth: '100%', maxHeight: '62vh', borderRadius: '10px', objectFit: 'contain' }}
+                      />
+                    ) : openLibraryDocument.previewUrl &&
+                      (openLibraryDocument.mimeType === 'application/pdf' ||
+                        openLibraryDocument.name.toLowerCase().endsWith('.pdf')) ? (
+                      <iframe
+                        src={openLibraryDocument.previewUrl}
+                        title={openLibraryDocument.name}
+                        style={{ width: '100%', height: '62vh', border: 'none', borderRadius: '10px' }}
+                      />
+                    ) : (
+                      <>
+                        <Icon name="note" size={34} />
+                        <strong>{openLibraryDocument.name}</strong>
+                        <span>
+                          {openLibraryDocument.previewUrl
+                            ? 'Preview ready — file linked to your study workspace.'
+                            : 'Re-upload this file in Library or Step 3 to render a live inline slide preview.'}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </article>
+              </div>
+            )}
+
+            {/* Non-Destructive Delete Warning Modal */}
+            {libraryDeleteTarget && (
+              <div
+                className="library-preview-overlay"
+                role="presentation"
+                onClick={() => setLibraryDeleteTarget(null)}
+              >
+                <article
+                  role="dialog"
+                  aria-modal="true"
+                  aria-labelledby="library-delete-title"
+                  onClick={(e) => e.stopPropagation()}
+                  style={{
+                    background: '#ffffff',
+                    borderRadius: '16px',
+                    padding: '28px',
+                    maxWidth: '460px',
+                    width: '90vw',
+                    border: '1px solid #cbd5e1',
+                    boxShadow: '0 20px 45px rgba(15, 23, 42, 0.25)',
+                  }}
+                >
+                  <h2 id="library-delete-title" style={{ marginTop: 0, fontSize: '20px', color: '#0f172a' }}>
+                    Delete “{libraryDeleteTarget.name}” from Library?
+                  </h2>
+                  <p style={{ color: '#475569', fontSize: '14.5px', lineHeight: 1.55, marginBottom: '22px' }}>
+                    <strong>Warning:</strong> Deleting this item removes the file and unlinks it from your study materials,{' '}
+                    <strong>but your generated transcripts and study notes will be kept</strong> wherever it was used.
+                  </p>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                    <button type="button" className="secondary-button" onClick={() => setLibraryDeleteTarget(null)}>
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="primary-button"
+                      style={{ background: '#dc2626', borderColor: '#dc2626' }}
+                      onClick={confirmDeleteLibraryDocument}
+                    >
+                      Delete & Unlink
+                    </button>
                   </div>
                 </article>
               </div>
@@ -1175,7 +3385,7 @@ export default function AppShell({
           </div>
         )}
 
-        {section === 'Account' && (
+        {!postTranscribeStep && section === 'Account' && (
           <div className="page-content focused-page">
             <p className="eyebrow">Your profile</p>
             <h1>Account settings</h1>
@@ -1210,12 +3420,186 @@ export default function AppShell({
           </div>
         )}
 
-        {section === 'Community' && <div className="page-content focused-page"><p className="eyebrow">Learn together</p><h1>Community notes</h1><p className="lead">Find your organization and course to see notes and explanations students chose to share.</p><div className="class-search"><Icon name="search" /><input placeholder="Search your school, class code, or topic" /><button>Find class</button></div><div className="resource-grid">{[
+        {!postTranscribeStep && section === 'Community' && <div className="page-content focused-page"><p className="eyebrow">Learn together</p><h1>Community notes</h1><p className="lead">Find your organization and course to see notes and explanations students chose to share.</p><div className="class-search"><Icon name="search" /><input placeholder="Search your school, class code, or topic" /><button>Find class</button></div><div className="resource-grid">{[
           ['Visual guide to working memory','PSY 241','Jamie L.','18 saves','Guide'],
           ['Memory models in 6 minutes','PSY 241','Noah R.','Video · 6:24','Video'],
           ['Lecture 7 complete notes','PSY 241','Priya S.','32 saves','Notes'],
         ].map((r,i)=><article key={r[0]}><div className={`resource-art resource-${i}`}><span>{r[4]}</span>{i===1&&<Icon name="play" size={34}/>}</div><div><small>{r[1]}</small><h3>{r[0]}</h3><p>{r[2]} · {r[3]}</p><button>Open resource</button></div></article>)}</div></div>}
       </main>
+      {iconPickerTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Choose icon and cover color"
+          onClick={() => setIconPickerTarget(null)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 110,
+            background: "rgba(15, 23, 42, 0.45)",
+            backdropFilter: "blur(3px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "16px",
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "100%",
+              maxWidth: "420px",
+              background: "#ffffff",
+              borderRadius: "16px",
+              padding: "22px",
+              boxShadow: "0 20px 45px rgba(15, 23, 42, 0.22)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "16px",
+            }}
+          >
+            <h2 style={{ margin: 0, fontSize: "18px", color: "#0f172a" }}>
+              Customize “{iconPickerTarget.title}”
+            </h2>
+            <div>
+              <div style={{ fontSize: "13px", fontWeight: 600, color: "#334155", marginBottom: "8px" }}>Choose Icon</div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(6, 1fr)", gap: "8px" }}>
+                {["📁", "📓", "📚", "💻", "🧬", "📐", "🎨", "⚖️", "🧠", "🌐", "🔬", "🏛️"].map((ico) => {
+                  const current = itemStyles[iconPickerTarget.key] || { icon: iconPickerTarget.key.startsWith("folder:") ? "📁" : "📓", color: "#e0e7ff" }
+                  const active = current.icon === ico
+                  return (
+                    <button
+                      key={ico}
+                      type="button"
+                      onClick={() => saveItemStyle(iconPickerTarget.key, ico, current.color)}
+                      style={{
+                        height: "42px",
+                        borderRadius: "10px",
+                        border: active ? "2px solid #4f46e5" : "1px solid #cbd5e1",
+                        background: active ? "#eef2ff" : "#f8fafc",
+                        fontSize: "20px",
+                        cursor: "pointer",
+                      }}
+                    >
+                      {ico}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+            <div>
+              <div style={{ fontSize: "13px", fontWeight: 600, color: "#334155", marginBottom: "8px" }}>Cover Accent Color</div>
+              <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                {["#e0e7ff", "#dcfce7", "#fef3c7", "#fce7f3", "#e0f2fe", "#f3e8ff", "#fee2e2"].map((clr) => {
+                  const current = itemStyles[iconPickerTarget.key] || { icon: iconPickerTarget.key.startsWith("folder:") ? "📁" : "📓", color: "#e0e7ff" }
+                  const active = current.color === clr
+                  return (
+                    <button
+                      key={clr}
+                      type="button"
+                      onClick={() => saveItemStyle(iconPickerTarget.key, current.icon, clr)}
+                      style={{
+                        width: "34px",
+                        height: "34px",
+                        borderRadius: "999px",
+                        border: active ? "2.5px solid #0f172a" : "1px solid #94a3b8",
+                        background: clr,
+                        cursor: "pointer",
+                      }}
+                    />
+                  )
+                })}
+              </div>
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <button type="button" className="primary-button compact-button" onClick={() => setIconPickerTarget(null)}>
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {modalDialog && (
+        <div
+          className="library-preview-overlay"
+          role="presentation"
+          onClick={() => setModalDialog(null)}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="custom-modal-title"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const action = modalDialog.onConfirm;
+              const val = modalInputValue;
+              setModalDialog(null);
+              await action(val);
+            }}
+            style={{
+              background: "#ffffff",
+              borderRadius: "16px",
+              padding: "24px",
+              width: "min(420px, 92vw)",
+              border: "1px solid #cbd5e1",
+              boxShadow: "0 20px 45px rgba(15, 23, 42, 0.22)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "14px",
+            }}
+          >
+            <h2 id="custom-modal-title" style={{ margin: 0, fontSize: "19px", color: "#0f172a" }}>
+              {modalDialog.title}
+            </h2>
+            {modalDialog.description && (
+              <p style={{ margin: 0, fontSize: "14px", lineHeight: 1.5, color: "#475569" }}>
+                {modalDialog.description}
+              </p>
+            )}
+            {modalDialog.label && (
+              <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "13.5px", fontWeight: 600, color: "#334155" }}>
+                {modalDialog.label}
+                {modalDialog.selectOptions ? (
+                  <select
+                    autoFocus
+                    value={modalInputValue}
+                    onChange={(e) => setModalInputValue(e.target.value)}
+                    style={{ padding: "10px 12px", borderRadius: "10px", border: "1px solid #cbd5e1", fontSize: "14px", background: "#ffffff" }}
+                  >
+                    {modalDialog.selectOptions.map((opt) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    autoFocus
+                    type="text"
+                    value={modalInputValue}
+                    onChange={(e) => setModalInputValue(e.target.value)}
+                    placeholder={modalDialog.placeholder}
+                    style={{ padding: "10px 12px", borderRadius: "10px", border: "1px solid #cbd5e1", fontSize: "14px" }}
+                  />
+                )}
+              </label>
+            )}
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "4px" }}>
+              <button type="button" className="secondary-button" onClick={() => setModalDialog(null)}>
+                Cancel
+              </button>
+              <button
+                type="submit"
+                autoFocus={!modalDialog.label}
+                className="primary-button compact-button"
+                style={modalDialog.danger ? { background: "#dc2626", borderColor: "#dc2626" } : undefined}
+              >
+                {modalDialog.confirmLabel}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   )
 }

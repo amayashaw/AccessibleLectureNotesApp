@@ -1,0 +1,17 @@
+
+
+/* Smoothly expand notes canvas into the full available width when left sidebar collapses */
+.app-shell-main,
+.workspace-content-area,
+main {
+  transition: margin-left 240ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1), max-width 240ms cubic-bezier(0.22, 1, 0.36, 1), padding 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sidebar-collapsed .app-shell-main,
+.sidebar-collapsed main,
+[data-sidebar-collapsed="true"] main,
+[data-sidebar-collapsed="true"] .app-shell-main {
+  margin-left: 0 !important;
+  max-width: 100% !important;
+  width: 100% !important;
+}
