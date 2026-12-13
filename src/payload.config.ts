@@ -23,11 +23,17 @@ const dirname = path.dirname(filename)
 
 export default buildConfig({
   secret: process.env.PAYLOAD_SECRET || 'local-dev-secret-key-change-me-12345',
-  db: sqliteAdapter({
-    client: {
-      url: `file:${path.resolve(dirname, '../payload.db')}`,
-    },
-  }),
+db: sqliteAdapter({
+  client: {
+    url:
+      process.env.TURSO_DATABASE_URL ||
+      `file:${path.resolve(dirname, '../payload.db')}`,
+    authToken: process.env.TURSO_DATABASE_URL
+      ? process.env.TURSO_AUTH_TOKEN
+      : undefined,
+  },
+  push: true,
+}),
   editor: lexicalEditor({}),
   admin: {
     user: Admins.slug,

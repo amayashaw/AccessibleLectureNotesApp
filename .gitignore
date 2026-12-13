@@ -30,3 +30,24 @@ recordings/
 media/
 payload.db
 payload.db
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Local databases
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+
+# Local recordings and test data
+/mock-data/
+/media/
+/recordings/
+
+# Dependencies and generated files
+/node_modules/
+/.next/
+/.tmp/

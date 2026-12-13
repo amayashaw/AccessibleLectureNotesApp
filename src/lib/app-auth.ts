@@ -28,21 +28,33 @@ export function createAppAuth(collection: 'users') {
       const { user } = await payload.auth({ headers: authHeaders })
       return user?.collection === collection ? user : null
     },
-    async login(identifier: string, password: string, response: NextResponse) {
-      const payload = await getPayloadClient()
-      const data = identifier.includes('@')
+async login(identifier: string, password: string, response: NextResponse) {
+    const payload = await getPayloadClient()
+
+    const data = identifier.includes('@')
         ? { email: identifier.toLowerCase(), password }
         : { username: identifier.toLowerCase(), password }
-      const result = await payload.login({ collection, data })
-      if (!result.token) throw new Error('Unable to create a session')
-      response.cookies.set(SESSION_COOKIE, result.token, sessionCookieOptions)
-      return result.user
+
+    const result = await payload.login({ collection, data })
+
+    if (!result.token) throw new Error('Unable to create a session')
+
+    response.cookies.set(SESSION_COOKIE, result.token, sessionCookieOptions)
+
+    response.cookies.set('payload-token', result.token, sessionCookieOptions)
+
+    return result.user
     },
-    logout(response: NextResponse) {
-      response.cookies.set(SESSION_COOKIE, '', {
+logout(response: NextResponse) {
+    response.cookies.set(SESSION_COOKIE, '', {
         ...sessionCookieOptions,
         maxAge: 0,
-      })
+    })
+
+    response.cookies.set('payload-token', '', {
+        ...sessionCookieOptions,
+        maxAge: 0,
+    })
     },
   }
 }
