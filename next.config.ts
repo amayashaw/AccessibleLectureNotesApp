@@ -31,10 +31,8 @@ const nextConfig: NextConfig = {
   turbopack: {
     root: path.resolve(dirname),
   },
-  output: 'export',
-  basePath: '/AccessibleLectureNotesApp',
+  output: 'standalone',
   images: {
-    unoptimized: true,
     loader: 'custom',
     loaderFile: './figma-image-loader.ts',
   },
