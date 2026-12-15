@@ -1,4 +1,3 @@
-export const dynamic = 'force-static'
 import { appAuth } from '@/lib/app-auth'
 import { getPayloadClient } from '@/lib/payload'
 
